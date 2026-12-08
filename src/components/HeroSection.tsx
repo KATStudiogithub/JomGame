@@ -49,7 +49,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               onClick={onOpenCloudRunGuide}
               className="px-6 py-3.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 text-slate-200 hover:text-white font-semibold text-sm border border-slate-700 shadow-md transition"
             >
-              Panduan Deploy Cloud Run & ToyyibPay
+              Panduan Cloudflare Pages &amp; ToyyibPay
             </button>
           </div>
         </div>

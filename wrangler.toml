@@ -1,0 +1,21 @@
+name = "jomgame"
+main = "src/cloudflare/worker.ts"
+compatibility_date = "2025-01-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[vars]
+TOYYIBPAY_SANDBOX = "true"
+
+# Untuk simpanan pesanan kekal di Cloudflare KV:
+# 1. Cipta KV namespace di Cloudflare Dashboard (Storage & databases > Workers KV) bernama ORDERS_KV,
+#    atau jalankan: npx wrangler kv namespace create ORDERS_KV
+# 2. Sambungkan melalui Cloudflare Dashboard (Workers & Pages > jomgame > Settings > Bindings)
+#    dengan Variable name: ORDERS_KV, ATAU nyah-komen baris di bawah dan isi ID KV anda:
+# [[kv_namespaces]]
+# binding = "ORDERS_KV"
+# id = "GANTIKAN_DENGAN_KV_NAMESPACE_ID_ANDA"

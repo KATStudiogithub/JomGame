@@ -89,7 +89,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <Cloud className="w-4 h-4 text-sky-400" />
-                Cloud Run & ToyyibPay
+                Cloudflare &amp; ToyyibPay
               </span>
             </button>
           </div>
@@ -166,7 +166,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             className="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-2"
           >
             <Cloud className="w-4 h-4 text-sky-400" />
-            Panduan Cloud Run & ToyyibPay
+            Panduan Cloudflare &amp; ToyyibPay
           </button>
         </div>
       )}

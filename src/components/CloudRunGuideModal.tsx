@@ -25,7 +25,7 @@ export const CloudRunGuideModal: React.FC<CloudRunGuideModalProps> = ({ onClose 
   const [categoryCode, setCategoryCode] = useState('');
   const [isSandbox, setIsSandbox] = useState(true);
   const [copiedSection, setCopiedSection] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'deploy' | 'dockerfile' | 'webhook'>('deploy');
+  const [activeTab, setActiveTab] = useState<'cloudflare' | 'deploy' | 'dockerfile' | 'webhook'>('cloudflare');
 
   const copyToClipboard = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -53,22 +53,30 @@ export const CloudRunGuideModal: React.FC<CloudRunGuideModalProps> = ({ onClose 
             <div className="w-8 h-8 rounded-lg bg-sky-500/20 text-sky-400 flex items-center justify-center">
               <Cloud className="w-5 h-5" />
             </div>
-            <h2 className="text-2xl font-black text-white">Panduan Deploy ke Google Cloud Run & ToyyibPay</h2>
+            <h2 className="text-2xl font-black text-white">Panduan Deploy Cloudflare Pages & ToyyibPay</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Arahan rasmi untuk melancarkan kedai PWA anda terus ke infrastruktur Google Cloud tanpa server (Serverless).
+            Arahan deploy backend Cloudflare Pages Functions + KV atau Google Cloud Run bersama integrasi ToyyibPay.
           </p>
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex p-1 rounded-xl bg-slate-900 border border-slate-800">
+        <div className="flex flex-wrap p-1 rounded-xl bg-slate-900 border border-slate-800 gap-1">
+          <button
+            onClick={() => setActiveTab('cloudflare')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+              activeTab === 'cloudflare' ? 'bg-amber-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Cloudflare Pages + KV
+          </button>
           <button
             onClick={() => setActiveTab('deploy')}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
               activeTab === 'deploy' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Arahan Deploy (gcloud)
+            Cloud Run (gcloud)
           </button>
           <button
             onClick={() => setActiveTab('dockerfile')}
@@ -76,7 +84,7 @@ export const CloudRunGuideModal: React.FC<CloudRunGuideModalProps> = ({ onClose 
               activeTab === 'dockerfile' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Konfigurasi Dockerfile
+            Dockerfile
           </button>
           <button
             onClick={() => setActiveTab('webhook')}
@@ -84,10 +92,68 @@ export const CloudRunGuideModal: React.FC<CloudRunGuideModalProps> = ({ onClose 
               activeTab === 'webhook' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Konfigurasi Webhook ToyyibPay
+            Webhook ToyyibPay
           </button>
         </div>
       </div>
+
+      {/* Tab 0: Cloudflare Pages + Functions + KV */}
+      {activeTab === 'cloudflare' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+            <h3 className="text-sm font-bold text-amber-400 uppercase tracking-wider flex items-center gap-2">
+              <Cloud className="w-4 h-4" />
+              <span>1. Sambung GitHub ke Cloudflare Pages</span>
+            </h3>
+            <ol className="space-y-2.5 text-xs text-slate-300 list-decimal list-inside leading-relaxed">
+              <li>Buka Cloudflare Dashboard &gt; <strong>Workers &amp; Pages</strong> &gt; <strong>Create</strong> &gt; <strong>Pages</strong> &gt; <strong>Connect to Git</strong>.</li>
+              <li>Pilih repositori GitHub anda dan tetapkan <strong>Build command</strong>: <code className="px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300">npm run build</code> dan <strong>Output directory</strong>: <code className="px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300">dist</code>.</li>
+              <li>Backend API ToyyibPay di <code className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">functions/api/[[route]].ts</code> akan diaktifkan secara automatik.</li>
+            </ol>
+
+            <div className="pt-2 border-t border-slate-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-white">Atau Deploy via CLI Wrangler</span>
+                <button
+                  onClick={() => copyToClipboard('npx wrangler kv namespace create ORDERS_KV\nnpx wrangler pages deploy dist --project-name=jomgame-pwa', 'cf-cli')}
+                  className="text-xs text-slate-400 hover:text-white flex items-center gap-1"
+                >
+                  {copiedSection === 'cf-cli' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>Salin</span>
+                </button>
+              </div>
+              <pre className="p-3.5 rounded-xl bg-slate-950 text-amber-300 font-mono text-xs overflow-x-auto border border-slate-800">
+{`npx wrangler kv namespace create ORDERS_KV
+npx wrangler pages deploy dist --project-name=jomgame-pwa`}
+              </pre>
+            </div>
+          </div>
+
+          <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+            <h3 className="text-sm font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4" />
+              <span>2. Tetapan KV Binding &amp; Secrets ToyyibPay</span>
+            </h3>
+            <div className="space-y-3 text-xs text-slate-300">
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                <span className="font-bold text-white block">KV Namespace Binding (Wajib untuk storan kekal)</span>
+                <p className="text-slate-400">
+                  Cipta KV Namespace bernama <code className="text-amber-300">ORDERS_KV</code>, kemudian di projek Pages pergi ke <strong>Settings &gt; Bindings</strong> dan tambah KV binding dengan Variable name: <code className="text-emerald-300 font-mono">ORDERS_KV</code>.
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                <span className="font-bold text-white block">Environment Variables (Settings &gt; Environment variables)</span>
+                <ul className="text-slate-400 space-y-1 mt-1 font-mono text-[11px]">
+                  <li>• TOYYIBPAY_SECRET_KEY = &lt;kunci_rahsia_anda&gt;</li>
+                  <li>• TOYYIBPAY_CATEGORY_CODE = &lt;kod_kategori_anda&gt;</li>
+                  <li>• TOYYIBPAY_SANDBOX = true / false</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Tab 1: Deploy Generator */}
       {activeTab === 'deploy' && (

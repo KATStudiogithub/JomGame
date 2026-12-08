@@ -1,0 +1,93 @@
+name: CI & Deploy to Cloudflare Pages
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    name: Ujian, Lint & Bina Frontend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout kod sumber
+        uses: actions/checkout@v4
+
+      - name: Sediakan Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pasang dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Semak TypeScript (Lint)
+        run: npm run lint
+
+      - name: Jalankan Ujian Unit
+        run: npx tsx --test src/utils/toyyibpay.test.ts src/utils/cart.test.ts
+
+      - name: Bina Frontend Vite
+        run: npm run build
+
+      - name: Muat naik artifak binaan (dist + worker)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudflare-worker-bundle
+          path: |
+            dist
+            src
+            functions
+            wrangler.toml
+            package.json
+            tsconfig.json
+          retention-days: 3
+
+  deploy-cloudflare:
+    name: Deploy ke Cloudflare Workers
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+
+    steps:
+      - name: Checkout kod sumber
+        uses: actions/checkout@v4
+
+      - name: Muat turun artifak binaan
+        uses: actions/download-artifact@v4
+        with:
+          name: cloudflare-worker-bundle
+
+      - name: Semak GitHub Secrets Cloudflare
+        id: check_cf
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [ "$HAS_TOKEN" = "true" ] && [ "$HAS_ACCOUNT" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "⚠️ Secrets CLOUDFLARE_API_TOKEN dan/atau CLOUDFLARE_ACCOUNT_ID belum ditetapkan."
+            echo "Anda boleh sambungkan repo ini terus di Cloudflare Dashboard atau tambah Secrets tersebut di GitHub."
+          fi
+
+      - name: Deploy ke Cloudflare Workers (Frontend + API)
+        if: steps.check_cf.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
