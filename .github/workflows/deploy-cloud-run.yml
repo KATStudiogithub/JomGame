@@ -1,0 +1,101 @@
+name: CI & Deploy to Google Cloud Run
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+env:
+  SERVICE_NAME: jomgame-pwa
+  REGION: asia-southeast1
+
+jobs:
+  test-and-build:
+    name: Ujian, Lint & Bina Docker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout kod sumber
+        uses: actions/checkout@v4
+
+      - name: Sediakan Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pasang dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Semak TypeScript (Lint)
+        run: npm run lint
+
+      - name: Jalankan Ujian Unit
+        run: npx tsx --test src/utils/toyyibpay.test.ts src/utils/cart.test.ts
+
+      - name: Bina Frontend Vite
+        run: npm run build
+
+      - name: Uji Binaan Imej Docker
+        run: docker build -t ${{ env.SERVICE_NAME }}:${{ github.sha }} .
+
+  deploy-cloud-run:
+    name: Deploy ke Google Cloud Run
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+
+    steps:
+      - name: Checkout kod sumber
+        uses: actions/checkout@v4
+
+      - name: Semak GitHub Secrets GCP
+        id: check_secrets
+        env:
+          HAS_PROJECT: ${{ secrets.GCP_PROJECT_ID != '' }}
+          HAS_SA_KEY: ${{ secrets.GCP_SA_KEY != '' }}
+        run: |
+          if [ "$HAS_PROJECT" = "true" ] && [ "$HAS_SA_KEY" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "⚠️ Secrets GCP_PROJECT_ID dan/atau GCP_SA_KEY belum ditetapkan di GitHub Repository Settings > Secrets and variables > Actions."
+            echo "Sila rujuk DEPLOY_CLOUD_RUN.md untuk mengaktifkan auto-deploy ke Google Cloud Run."
+          fi
+
+      - name: Log masuk Google Cloud
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Sediakan Google Cloud CLI
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Deploy ke Google Cloud Run
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          TOYYIBPAY_SECRET_KEY: ${{ secrets.TOYYIBPAY_SECRET_KEY }}
+          TOYYIBPAY_CATEGORY_CODE: ${{ secrets.TOYYIBPAY_CATEGORY_CODE }}
+          TOYYIBPAY_SANDBOX: ${{ vars.TOYYIBPAY_SANDBOX || 'true' }}
+        run: |
+          gcloud run deploy "${{ env.SERVICE_NAME }}" \
+            --source . \
+            --region "${{ env.REGION }}" \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 3000 \
+            --set-env-vars "TOYYIBPAY_SANDBOX=${TOYYIBPAY_SANDBOX},TOYYIBPAY_SECRET_KEY=${TOYYIBPAY_SECRET_KEY},TOYYIBPAY_CATEGORY_CODE=${TOYYIBPAY_CATEGORY_CODE}"

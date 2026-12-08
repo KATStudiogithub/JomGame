@@ -109,6 +109,23 @@ Selepas deploy, anda akan menerima URL servis Cloud Run (contoh: `https://jomgam
 
 ---
 
+## 🤖 Kaedah 3: Auto-Deploy Melalui GitHub Actions (CI/CD)
+
+Fail workflow telah disediakan di `.github/workflows/deploy-cloud-run.yml`. Sebaik sahaja anda *push* kod ini ke GitHub (branch `main` atau `master`), tab **Actions** di GitHub akan terus menjalankan ujian unit, semakan TypeScript, dan binaan Docker secara automatik.
+
+Untuk mengaktifkan auto-deploy ke Google Cloud Run daripada GitHub Actions, tambahkan **Repository Secrets** di GitHub (**Settings > Secrets and variables > Actions**):
+
+| Nama Secret | Keterangan |
+|---|---|
+| `GCP_PROJECT_ID` | ID projek Google Cloud anda |
+| `GCP_SA_KEY` | JSON key bagi Service Account GCP (dengan peranan *Cloud Run Admin*, *Service Account User*, dan *Cloud Build Editor* / *Storage Admin*) |
+| `TOYYIBPAY_SECRET_KEY` | Kunci rahsia pedagang ToyyibPay anda |
+| `TOYYIBPAY_CATEGORY_CODE` | Kod kategori bil ToyyibPay anda |
+
+*(Pilihan)* Di tab **Variables**, anda juga boleh menetapkan `TOYYIBPAY_SANDBOX` kepada `false` untuk mod bayaran sebenar.
+
+---
+
 ## 🎮 Ciri Keselamatan & Skala Automatik Cloud Run
 
 - **Scale-to-Zero:** Kos sifar jika tiada trafik.

@@ -12,7 +12,7 @@ WORKDIR /app
 COPY package*.json ./
 
 # Pasang semua dependencies termasuk devDependencies untuk build
-RUN npm ci
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
 # Salin kod sumber aplikasi
 COPY . .
@@ -35,7 +35,7 @@ ENV PORT=3000
 COPY package*.json ./
 
 # Pasang dependencies yang diperlukan untuk production
-RUN npm ci --omit=dev && npm install -g tsx
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi && npm install -g tsx
 
 # Salin hasil binaan frontend daripada builder
 COPY --from=builder /app/dist ./dist
