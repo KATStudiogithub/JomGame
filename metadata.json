@@ -1,0 +1,6 @@
+{
+  "name": "JomGame PWA - Kedai Game PWA & ToyyibPay",
+  "description": "Website e-dagang permainan Progressive Web App (PWA) lengkap dengan integrasi gerbang bayaran ToyyibPay FPX, Node.js Express, dan Dockerfile Google Cloud Run.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
