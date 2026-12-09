@@ -228,6 +228,7 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
       const rawText = await response.text();
       console.log(`[ToyyibPay Response]`, rawText);
 
+      let parsedError = 'Gagal mencipta bil daripada pelayan ToyyibPay.';
       try {
         const json = JSON.parse(rawText);
         if (Array.isArray(json) && json[0]?.BillCode) {
@@ -246,9 +247,18 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
             message: 'Bil ToyyibPay berjaya dicipta.'
           });
         }
+        if (json && typeof json === 'object' && 'msg' in json) {
+          parsedError = `ToyyibPay Error: ${String((json as { msg?: unknown }).msg)}`;
+        } else if (rawText) {
+          parsedError = `ToyyibPay Error: ${rawText.slice(0, 160)}`;
+        }
       } catch {
-        console.warn('[ToyyibPay] Failed to parse JSON response from ToyyibPay, falling back to simulator.');
+        if (rawText) {
+          parsedError = `ToyyibPay Error: ${rawText.slice(0, 160)}`;
+        }
       }
+
+      return res.status(502).json({ error: parsedError });
     }
 
     // Fallback: Sandbox Simulator mode (Runs when no real ToyyibPay keys yet or forced for easy preview)

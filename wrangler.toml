@@ -8,9 +8,11 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-# Pemboleh ubah TOYYIBPAY_SECRET_KEY, TOYYIBPAY_CATEGORY_CODE & TOYYIBPAY_SANDBOX
-# diuruskan terus melalui Cloudflare Dashboard (Settings > Variables and Secrets)
-# supaya nilai produksi anda tidak ditindih semasa deploy.
+[vars]
+TOYYIBPAY_SANDBOX = "false"
+
+# TOYYIBPAY_SECRET_KEY & TOYYIBPAY_CATEGORY_CODE diuruskan sebagai Secret di Cloudflare Dashboard
+# (Settings > Variables and Secrets) supaya kekal selamat dan tidak disimpan dalam kod.
 
 # Untuk simpanan pesanan kekal di Cloudflare KV:
 # 1. Cipta KV namespace di Cloudflare Dashboard (Storage & databases > Workers KV) bernama ORDERS_KV,

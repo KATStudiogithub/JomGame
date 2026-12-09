@@ -70,7 +70,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           discount: summary.discountAmount,
           discountCode: summary.discountCode,
           totalAmount: summary.total,
-          forceSimulator: !isConfigured || forceSimulator
+          forceSimulator: !isConfigured || (isSandbox && forceSimulator)
         })
       });
 
@@ -80,8 +80,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         throw new Error(data.error || 'Gagal mencipta bil ToyyibPay');
       }
 
-      // If mode is sandbox-simulator or forceSimulator
-      if (data.mode === 'sandbox-simulator' || forceSimulator) {
+      // If mode is sandbox-simulator
+      if (data.mode === 'sandbox-simulator') {
         onClose();
         onOpenSimulator(data.orderId, data.billCode);
       } else if (data.paymentUrl) {
@@ -194,26 +194,32 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     FPX
                   </div>
                   <div>
-                    <span className="text-sm font-bold text-white block">Online Banking (FPX) & Cards</span>
+                    <span className="text-sm font-bold text-white block">Online Banking (FPX) &amp; Cards</span>
                     <span className="text-xs text-slate-400">Maybank2u, CIMB, Bank Islam, RHB, Public Bank dll.</span>
                   </div>
                 </div>
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  Automatik
+                  {isConfigured && !isSandbox ? 'Live FPX' : isConfigured ? 'Sandbox' : 'Simulator'}
                 </span>
               </div>
 
-              {/* Sandbox Simulator Option */}
-              <label className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-900/60 border border-slate-700/60 cursor-pointer text-xs text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={forceSimulator || !isConfigured}
-                  disabled={!isConfigured}
-                  onChange={e => setForceSimulator(e.target.checked)}
-                  className="rounded bg-slate-800 text-indigo-600 focus:ring-0"
-                />
-                <span>Gunakan ToyyibPay FPX Sandbox Simulator (Mod Ujian Interaktif)</span>
-              </label>
+              {/* Show Sandbox Simulator toggle ONLY when not in Live Production mode */}
+              {(!isConfigured || isSandbox) && (
+                <label className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-900/60 border border-slate-700/60 cursor-pointer text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={forceSimulator || !isConfigured}
+                    disabled={!isConfigured}
+                    onChange={e => setForceSimulator(e.target.checked)}
+                    className="rounded bg-slate-800 text-indigo-600 focus:ring-0"
+                  />
+                  <span>
+                    {isConfigured
+                      ? 'Gunakan ToyyibPay FPX Sandbox Simulator (Mod Ujian Interaktif)'
+                      : 'Mod Simulator aktif (Kunci ToyyibPay belum disambung pada persekitaran ini)'}
+                  </span>
+                </label>
+              )}
             </div>
           </div>
 

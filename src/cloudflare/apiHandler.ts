@@ -211,6 +211,7 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
         });
 
         const rawText = await response.text();
+        let parsedError = 'Gagal mencipta bil daripada pelayan ToyyibPay.';
         try {
           const json = JSON.parse(rawText);
           if (Array.isArray(json) && json[0]?.BillCode) {
@@ -230,9 +231,18 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
               message: 'Bil ToyyibPay berjaya dicipta.'
             });
           }
+          if (json && typeof json === 'object' && 'msg' in json) {
+            parsedError = `ToyyibPay Error: ${String((json as { msg?: unknown }).msg)}`;
+          } else if (rawText) {
+            parsedError = `ToyyibPay Error: ${rawText.slice(0, 160)}`;
+          }
         } catch {
-          // Fall back to simulator if ToyyibPay returned unexpected payload
+          if (rawText) {
+            parsedError = `ToyyibPay Error: ${rawText.slice(0, 160)}`;
+          }
         }
+
+        return jsonResponse({ error: parsedError }, 502);
       }
 
       const simulatedBillCode = `SIM-${Date.now().toString(36).toUpperCase()}`;
