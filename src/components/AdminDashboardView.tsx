@@ -13,10 +13,12 @@ import {
   Settings,
   Package,
   Cloud,
-  Loader2
+  Loader2,
+  Gamepad2
 } from 'lucide-react';
 import { Order, OrderStatus } from '../types';
 import { CloudRunGuideModal } from './CloudRunGuideModal';
+import { AdminCatalogTab } from './AdminCatalogTab';
 
 interface AdminDashboardData {
   config: {
@@ -44,17 +46,19 @@ interface AdminDashboardViewProps {
   onLogout: () => void;
   onUnauthorized: () => void;
   onBackToStore: () => void;
+  onCatalogUpdated: () => void;
 }
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onLogout,
   onUnauthorized,
-  onBackToStore
+  onBackToStore,
+  onCatalogUpdated
 }) => {
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [activeSection, setActiveSection] = useState<'orders' | 'settings' | 'guide'>('orders');
+  const [activeSection, setActiveSection] = useState<'orders' | 'catalog' | 'settings' | 'guide'>('orders');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | OrderStatus>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -267,6 +271,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         >
           <Package className="w-3.5 h-3.5" />
           Pesanan &amp; Jualan
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSection('catalog')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            activeSection === 'catalog'
+              ? 'bg-indigo-600 text-white'
+              : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          <Gamepad2 className="w-3.5 h-3.5" />
+          Urus Katalog Game
         </button>
 
         <button
@@ -637,6 +654,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* Section 2: Catalog Management */}
+          {activeSection === 'catalog' && (
+            <AdminCatalogTab
+              onUnauthorized={onUnauthorized}
+              onCatalogUpdated={onCatalogUpdated}
+            />
           )}
 
           {/* Section 3: Deployment & Webhook Guide (Hidden from customers) */}

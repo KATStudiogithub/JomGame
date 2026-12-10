@@ -7,6 +7,8 @@ import {
   generateLicenseKey,
   buildToyyibPayFormData
 } from '../utils/toyyibpay';
+import { calculateCartSummary } from '../utils/cart';
+import { CatalogGameInput, validateAndNormalizeGameInput } from '../utils/catalog';
 import {
   hashPassword,
   verifyPassword,
@@ -29,7 +31,14 @@ import {
   getAdminPasswordHash,
   saveAdminPasswordHash,
   updateAdminPasswordHash,
-  getOrCreateSessionSecret
+  getOrCreateSessionSecret,
+  listCatalogGames,
+  getCatalogGameById,
+  upsertCatalogGame,
+  deleteCatalogGame,
+  resetCatalogToDefaults,
+  getHostedGameHtml,
+  verifyPaidOrderLicense
 } from './store';
 
 function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -391,12 +400,128 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       });
     }
 
-    // 8. Game Catalog
-    if (path === '/api/games' && method === 'GET') {
-      return jsonResponse(PWA_GAMES);
+    // 10. Admin Catalog Management Routes
+    if (path === '/api/admin/games' && method === 'GET') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      const games = await listCatalogGames(env);
+      return jsonResponse({ games });
     }
 
-    // 9. Scoped Customer Orders (only customer's own session IDs + public demo order)
+    if (path === '/api/admin/games' && method === 'POST') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      if (auth.viaCookie && !checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Pengesahan keselamatan permintaan gagal.' }, 403);
+      }
+
+      const body = (await parseRequestBody(request)) as CatalogGameInput;
+      const result = validateAndNormalizeGameInput(body);
+      if (!result.valid) {
+        return jsonResponse({ error: result.error }, 400);
+      }
+
+      const games = await upsertCatalogGame(env, result.game, result.hostedHtml);
+      return jsonResponse({ success: true, game: result.game, games }, 201);
+    }
+
+    if (path === '/api/admin/games/reset' && method === 'POST') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      if (auth.viaCookie && !checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Pengesahan keselamatan permintaan gagal.' }, 403);
+      }
+      const games = await resetCatalogToDefaults(env);
+      return jsonResponse({ success: true, games });
+    }
+
+    if (path.startsWith('/api/admin/games/') && method === 'PUT') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      if (auth.viaCookie && !checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Pengesahan keselamatan permintaan gagal.' }, 403);
+      }
+
+      const gameId = decodeURIComponent(path.slice('/api/admin/games/'.length));
+      const existing = await getCatalogGameById(env, gameId);
+      if (!existing) {
+        return jsonResponse({ error: 'Permainan tidak dijumpai dalam katalog.' }, 404);
+      }
+
+      const body = (await parseRequestBody(request)) as CatalogGameInput;
+      const result = validateAndNormalizeGameInput(body, existing);
+      if (!result.valid) {
+        return jsonResponse({ error: result.error }, 400);
+      }
+
+      const games = await upsertCatalogGame(env, result.game, result.hostedHtml);
+      return jsonResponse({ success: true, game: result.game, games });
+    }
+
+    if (path.startsWith('/api/admin/games/') && method === 'DELETE') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      if (auth.viaCookie && !checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Pengesahan keselamatan permintaan gagal.' }, 403);
+      }
+
+      const gameId = decodeURIComponent(path.slice('/api/admin/games/'.length));
+      const deletedResult = await deleteCatalogGame(env, gameId);
+      if (!deletedResult.deleted) {
+        return jsonResponse({ error: 'Permainan tidak dijumpai dalam katalog.' }, 404);
+      }
+      return jsonResponse({ success: true, games: deletedResult.games });
+    }
+
+    // 11. Sandboxed Hosted HTML5 Game Player (Verified Paid License or Admin)
+    if (path.startsWith('/api/hosted-games/') && method === 'GET') {
+      const gameId = decodeURIComponent(path.slice('/api/hosted-games/'.length));
+      const orderId = url.searchParams.get('orderId') || '';
+      const licenseKey = url.searchParams.get('license') || '';
+
+      const auth = await authenticateAdminRequest(request, env);
+      const licenseValid = auth.authenticated
+        ? true
+        : await verifyPaidOrderLicense(env, orderId, gameId, licenseKey);
+
+      if (!licenseValid) {
+        return jsonResponse({ error: 'Kunci lesen sah diperlukan untuk mengakses permainan ini.' }, 403);
+      }
+
+      const html = await getHostedGameHtml(env, gameId);
+      if (!html) {
+        return jsonResponse({ error: 'Fail permainan HTML5 tidak dijumpai.' }, 404);
+      }
+
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy':
+            "sandbox allow-scripts allow-pointer-lock allow-forms; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https:;"
+        }
+      });
+    }
+
+    // 12. Public Game Catalog (published games only)
+    if (path === '/api/games' && method === 'GET') {
+      const catalog = await listCatalogGames(env);
+      return jsonResponse(catalog.filter(g => g.published !== false));
+    }
+
+    // 13. Scoped Customer Orders (only customer's own session IDs + public demo order)
     if (path === '/api/orders' && method === 'GET') {
       const idsParam = url.searchParams.get('ids') || '';
       const requestedIds = idsParam
@@ -407,7 +532,7 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       return jsonResponse(orders);
     }
 
-    // 10. Get Single Order (used after payment redirect)
+    // 14. Get Single Order (used after payment redirect)
     if (path.startsWith('/api/orders/') && method === 'GET') {
       const orderId = decodeURIComponent(path.slice('/api/orders/'.length));
       const order = await getOrderById(env, orderId);
@@ -417,26 +542,49 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       return jsonResponse(order);
     }
 
-    // 11. ToyyibPay Create Bill
+    // 15. ToyyibPay Create Bill (authoritative catalog pricing)
     if (path === '/api/toyyibpay/create-bill' && method === 'POST') {
       const body = await parseRequestBody(request);
       const customerName = String(body.customerName || '');
       const customerEmail = String(body.customerEmail || '');
       const customerPhone = String(body.customerPhone || '');
-      const items = Array.isArray(body.items) ? (body.items as Order['items']) : [];
-      const subtotal = Number(body.subtotal || 0);
-      const discount = Number(body.discount || 0);
+      const rawItems = Array.isArray(body.items) ? (body.items as Order['items']) : [];
       const discountCode = body.discountCode ? String(body.discountCode) : undefined;
-      const totalAmount = Number(body.totalAmount || 0);
       const forceSimulator = Boolean(body.forceSimulator);
 
-      if (items.length === 0) {
+      if (rawItems.length === 0) {
         return jsonResponse({ error: 'Troli kosong. Sila pilih sekurang-kurangnya 1 game.' }, 400);
       }
 
       if (!customerName.trim() || !customerEmail.trim() || !customerPhone.trim()) {
         return jsonResponse({ error: 'Sila lengkapkan nama, emel, dan nombor telefon.' }, 400);
       }
+
+      const catalog = await listCatalogGames(env);
+      const catalogById = new Map(catalog.map(g => [g.id, g]));
+      const items: Order['items'] = [];
+
+      for (const rawItem of rawItems) {
+        const gameId = rawItem?.game?.id;
+        if (!gameId) continue;
+        const authoritativeGame = catalogById.get(gameId);
+        if (!authoritativeGame || authoritativeGame.published === false) {
+          return jsonResponse({ error: 'Satu atau lebih permainan dalam troli sudah tiada di katalog.' }, 400);
+        }
+        items.push({
+          game: authoritativeGame,
+          quantity: Math.max(1, Math.min(10, Number(rawItem.quantity || 1)))
+        });
+      }
+
+      if (items.length === 0) {
+        return jsonResponse({ error: 'Troli tidak sah. Sila pilih permainan daripada katalog.' }, 400);
+      }
+
+      const cartSummary = calculateCartSummary(items, discountCode);
+      const subtotal = cartSummary.subtotal;
+      const discount = cartSummary.discountAmount;
+      const totalAmount = cartSummary.total;
 
       const config = getToyyibPayConfig(env, request.url);
       const orderId = `JOM-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
@@ -572,7 +720,9 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
             if (!order!.licenseKeys[gameId]) {
               const key = generateLicenseKey(item.game.slug, order!.orderId);
               order!.licenseKeys[gameId] = key;
-              order!.accessUrls[gameId] = `/play/${item.game.slug}?license=${key}`;
+              order!.accessUrls[gameId] = item.game.hasHostedHtml
+                ? `/api/hosted-games/${encodeURIComponent(gameId)}?orderId=${encodeURIComponent(order!.orderId)}&license=${encodeURIComponent(key)}`
+                : item.game.gameUrl || `/play/${item.game.slug}?license=${key}`;
             }
           });
         }
@@ -633,7 +783,9 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
           if (!order.licenseKeys[gameId]) {
             const key = generateLicenseKey(item.game.slug, order.orderId);
             order.licenseKeys[gameId] = key;
-            order.accessUrls[gameId] = `/play/${item.game.slug}?license=${key}`;
+            order.accessUrls[gameId] = item.game.hasHostedHtml
+              ? `/api/hosted-games/${encodeURIComponent(gameId)}?orderId=${encodeURIComponent(order.orderId)}&license=${encodeURIComponent(key)}`
+              : item.game.gameUrl || `/play/${item.game.slug}?license=${key}`;
           }
         });
       }

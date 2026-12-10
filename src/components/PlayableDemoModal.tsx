@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Play, RotateCcw, Volume2, VolumeX, Maximize2, ShieldCheck, Zap } from 'lucide-react';
+import { X, RotateCcw, Volume2, VolumeX, ShieldCheck, Zap, ExternalLink } from 'lucide-react';
 import { Game } from '../types';
 import { playSound } from '../utils/audio';
+import { sanitizeExternalHttpUrl } from '../utils/catalog';
 
 interface PlayableDemoModalProps {
   game: Game | null;
@@ -21,8 +22,10 @@ export const PlayableDemoModal: React.FC<PlayableDemoModalProps> = ({
   const [score, setScore] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(true);
 
+  const safeDemoUrl = sanitizeExternalHttpUrl(game?.demoUrl);
+
   useEffect(() => {
-    if (!game) return;
+    if (!game || safeDemoUrl || game.demoType === 'external-url') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -403,7 +406,7 @@ export const PlayableDemoModal: React.FC<PlayableDemoModalProps> = ({
         canvas.removeEventListener('click', jump);
       };
     }
-  }, [game, soundEnabled]);
+  }, [game, soundEnabled, safeDemoUrl]);
 
   if (!game) return null;
 
@@ -426,13 +429,26 @@ export const PlayableDemoModal: React.FC<PlayableDemoModalProps> = ({
           </div>
 
           <div className="flex items-center space-x-2">
-            <button
-              onClick={() => setSoundEnabled(!soundEnabled)}
-              aria-label="Bunyi"
-              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
-            >
-              {soundEnabled ? <Volume2 className="w-5 h-5 text-indigo-400" /> : <VolumeX className="w-5 h-5 text-slate-500" />}
-            </button>
+            {safeDemoUrl && (
+              <a
+                href={safeDemoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1 transition whitespace-nowrap shrink-0"
+              >
+                Buka Demo
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+            {!safeDemoUrl && (
+              <button
+                onClick={() => setSoundEnabled(!soundEnabled)}
+                aria-label="Bunyi"
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+              >
+                {soundEnabled ? <Volume2 className="w-5 h-5 text-indigo-400" /> : <VolumeX className="w-5 h-5 text-slate-500" />}
+              </button>
+            )}
             <button
               onClick={onClose}
               aria-label="Tutup Demo"
@@ -443,49 +459,60 @@ export const PlayableDemoModal: React.FC<PlayableDemoModalProps> = ({
           </div>
         </div>
 
-        {/* Game Canvas Container */}
+        {/* Game Container */}
         <div className="relative bg-slate-950 flex items-center justify-center aspect-[16/10] overflow-hidden">
-          <canvas
-            ref={canvasRef}
-            className="w-full h-full object-contain cursor-crosshair"
-          />
+          {safeDemoUrl ? (
+            <iframe
+              title={`Demo ${game.title}`}
+              src={safeDemoUrl}
+              sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
+              className="w-full h-full border-0 bg-black"
+            />
+          ) : (
+            <>
+              <canvas
+                ref={canvasRef}
+                className="w-full h-full object-contain cursor-crosshair"
+              />
 
-          {/* Floating Score Badge */}
-          <div className="absolute top-3 left-4 px-3 py-1.5 rounded-lg bg-slate-900/80 backdrop-blur border border-slate-700 text-xs font-mono text-white flex items-center gap-2">
-            <Zap className="w-3.5 h-3.5 text-amber-400" />
-            <span>Markah: <strong className="text-amber-300 text-sm">{score}</strong></span>
-          </div>
-
-          {/* Game Over Banner */}
-          {gameState === 'gameover' && (
-            <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-in zoom-in-95">
-              <span className="text-4xl mb-2">💥</span>
-              <h4 className="text-2xl font-black text-rose-500">Tamat Sesi Permainan!</h4>
-              <p className="text-sm text-slate-300 mt-1 mb-4">
-                Markah Akhir: <strong className="text-white text-lg">{score}</strong>
-              </p>
-              <div className="flex flex-wrap gap-3 justify-center">
-                <button
-                  onClick={() => {
-                    setGameState('ready');
-                    setScore(0);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm font-semibold flex items-center gap-2 transition"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  Cuba Lagi
-                </button>
-                <button
-                  onClick={() => {
-                    onClose();
-                    onBuyNow(game);
-                  }}
-                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-sm font-bold shadow-lg shadow-indigo-500/25 transition"
-                >
-                  Beli Versi Penuh (RM {game.price.toFixed(2)})
-                </button>
+              {/* Floating Score Badge */}
+              <div className="absolute top-3 left-4 px-3 py-1.5 rounded-lg bg-slate-900/80 backdrop-blur border border-slate-700 text-xs font-mono text-white flex items-center gap-2">
+                <Zap className="w-3.5 h-3.5 text-amber-400" />
+                <span>Markah: <strong className="text-amber-300 text-sm">{score}</strong></span>
               </div>
-            </div>
+
+              {/* Game Over Banner */}
+              {gameState === 'gameover' && (
+                <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-in zoom-in-95">
+                  <span className="text-4xl mb-2">💥</span>
+                  <h4 className="text-2xl font-black text-rose-500">Tamat Sesi Permainan!</h4>
+                  <p className="text-sm text-slate-300 mt-1 mb-4">
+                    Markah Akhir: <strong className="text-white text-lg">{score}</strong>
+                  </p>
+                  <div className="flex flex-wrap gap-3 justify-center">
+                    <button
+                      onClick={() => {
+                        setGameState('ready');
+                        setScore(0);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm font-semibold flex items-center gap-2 transition"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Cuba Lagi
+                    </button>
+                    <button
+                      onClick={() => {
+                        onClose();
+                        onBuyNow(game);
+                      }}
+                      className="px-5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-sm font-bold shadow-lg shadow-indigo-500/25 transition"
+                    >
+                      Beli Versi Penuh (RM {game.price.toFixed(2)})
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 

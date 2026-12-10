@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Play, ShoppingCart, Check, Star, HardDrive, WifiOff, ShieldCheck, Zap } from 'lucide-react';
 import { Game } from '../types';
+import { GameCoverImage } from './GameCoverImage';
 
 interface GameDetailsModalProps {
   game: Game | null;
@@ -30,12 +31,13 @@ export const GameDetailsModal: React.FC<GameDetailsModalProps> = ({
       <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
         {/* Banner with cover */}
         <div className="relative aspect-[16/8] w-full bg-slate-950 overflow-hidden">
-          <img
+          <GameCoverImage
             src={game.coverImage}
             alt={game.title}
+            icon={game.icon}
             className="w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/40 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/40 to-transparent pointer-events-none" />
 
           {/* Close Button */}
           <button
@@ -128,6 +130,7 @@ export const GameDetailsModal: React.FC<GameDetailsModalProps> = ({
                     key={i}
                     src={src}
                     alt={`Screenshot ${i + 1}`}
+                    referrerPolicy="no-referrer"
                     className="rounded-xl border border-slate-800 object-cover w-full h-32"
                   />
                 ))}

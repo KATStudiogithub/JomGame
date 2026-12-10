@@ -16,10 +16,11 @@ import {
   Zap
 } from 'lucide-react';
 import { Order, Game } from '../types';
+import { GameCoverImage } from './GameCoverImage';
 
 interface OrderLibraryViewProps {
   orders: Order[];
-  onPlayGame: (game: Game, licenseKey: string) => void;
+  onPlayGame: (game: Game, licenseKey: string, orderId?: string) => void;
   onOpenSimulator: (orderId: string, billCode: string) => void;
   onRefreshOrders: () => void;
   allowSimulator?: boolean;
@@ -158,11 +159,9 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
                       >
                         {/* Game info */}
                         <div className="flex items-center gap-3.5">
-                          <img
-                            src={item.game.coverImage}
-                            alt={item.game.title}
-                            className="w-16 h-12 object-cover rounded-lg bg-slate-950 shrink-0"
-                          />
+                          <div className="w-16 h-12 rounded-lg overflow-hidden bg-slate-950 shrink-0">
+                            <GameCoverImage src={item.game.coverImage} alt={item.game.title} icon={item.game.icon} />
+                          </div>
                           <div>
                             <div className="flex items-center gap-2">
                               <h4 className="text-sm font-bold text-white">{item.game.title}</h4>
@@ -199,7 +198,7 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
 
                               {/* Play Button */}
                               <button
-                                onClick={() => onPlayGame(item.game, licenseKey)}
+                                onClick={() => onPlayGame(item.game, licenseKey, order.orderId)}
                                 className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition flex items-center gap-1.5"
                               >
                                 <Play className="w-3.5 h-3.5 fill-current" />

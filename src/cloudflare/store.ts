@@ -1,5 +1,5 @@
 import { PWA_GAMES } from '../data/games';
-import { Order } from '../types';
+import { Game, Order } from '../types';
 
 export interface KVNamespace {
   get(key: string, type?: 'text'): Promise<string | null>;
@@ -21,8 +21,12 @@ export interface CloudflareEnv {
 const ORDERS_INDEX_KEY = 'orders:index';
 const ADMIN_PASSWORD_HASH_KEY = 'admin:password_hash';
 const ADMIN_SESSION_SECRET_KEY = 'admin:session_secret';
+const CATALOG_GAMES_KEY = 'catalog:games';
+const CATALOG_HOSTED_PREFIX = 'catalog:hosted:';
 
 const memoryFallbackOrders = new Map<string, Order>();
+let memoryCatalogGames: Game[] | null = null;
+const memoryHostedHtmlGames = new Map<string, string>();
 let memoryAdminPasswordHash: string | null = null;
 let memorySessionSecret: string | null = null;
 
@@ -195,8 +199,112 @@ export async function getOrCreateSessionSecret(env: CloudflareEnv): Promise<stri
   return created;
 }
 
+export async function listCatalogGames(env: CloudflareEnv): Promise<Game[]> {
+  if (!env.ORDERS_KV) {
+    if (!memoryCatalogGames) {
+      return PWA_GAMES.map(g => ({ ...g }));
+    }
+    return memoryCatalogGames.map(g => ({ ...g }));
+  }
+
+  const stored = await env.ORDERS_KV.get<Game[]>(CATALOG_GAMES_KEY, 'json');
+  if (Array.isArray(stored)) {
+    return stored;
+  }
+  return PWA_GAMES.map(g => ({ ...g }));
+}
+
+export async function getCatalogGameById(env: CloudflareEnv, gameId: string): Promise<Game | null> {
+  const games = await listCatalogGames(env);
+  return games.find(g => g.id === gameId) || null;
+}
+
+export async function saveCatalogGames(env: CloudflareEnv, games: Game[]): Promise<void> {
+  if (!env.ORDERS_KV) {
+    memoryCatalogGames = games.map(g => ({ ...g }));
+    return;
+  }
+  await env.ORDERS_KV.put(CATALOG_GAMES_KEY, JSON.stringify(games));
+}
+
+export async function upsertCatalogGame(
+  env: CloudflareEnv,
+  game: Game,
+  hostedHtml?: string
+): Promise<Game[]> {
+  const current = await listCatalogGames(env);
+  const existingIdx = current.findIndex(g => g.id === game.id);
+
+  if (hostedHtml) {
+    if (!env.ORDERS_KV) {
+      memoryHostedHtmlGames.set(game.id, hostedHtml);
+    } else {
+      await env.ORDERS_KV.put(`${CATALOG_HOSTED_PREFIX}${game.id}`, hostedHtml);
+    }
+  } else if (!game.hasHostedHtml) {
+    if (!env.ORDERS_KV) {
+      memoryHostedHtmlGames.delete(game.id);
+    } else {
+      await env.ORDERS_KV.delete(`${CATALOG_HOSTED_PREFIX}${game.id}`);
+    }
+  }
+
+  const next =
+    existingIdx >= 0
+      ? current.map((item, idx) => (idx === existingIdx ? game : item))
+      : [game, ...current];
+
+  await saveCatalogGames(env, next);
+  return next;
+}
+
+export async function deleteCatalogGame(env: CloudflareEnv, gameId: string): Promise<{ deleted: boolean; games: Game[] }> {
+  const current = await listCatalogGames(env);
+  const next = current.filter(g => g.id !== gameId);
+  if (next.length === current.length) {
+    return { deleted: false, games: current };
+  }
+
+  if (!env.ORDERS_KV) {
+    memoryHostedHtmlGames.delete(gameId);
+  } else {
+    await env.ORDERS_KV.delete(`${CATALOG_HOSTED_PREFIX}${gameId}`);
+  }
+
+  await saveCatalogGames(env, next);
+  return { deleted: true, games: next };
+}
+
+export async function resetCatalogToDefaults(env: CloudflareEnv): Promise<Game[]> {
+  const defaults = PWA_GAMES.map(g => ({ ...g }));
+  await saveCatalogGames(env, defaults);
+  return defaults;
+}
+
+export async function getHostedGameHtml(env: CloudflareEnv, gameId: string): Promise<string | null> {
+  if (!env.ORDERS_KV) {
+    return memoryHostedHtmlGames.get(gameId) || null;
+  }
+  return (await env.ORDERS_KV.get(`${CATALOG_HOSTED_PREFIX}${gameId}`, 'text')) || null;
+}
+
+export async function verifyPaidOrderLicense(
+  env: CloudflareEnv,
+  orderId: string,
+  gameId: string,
+  licenseKey: string
+): Promise<boolean> {
+  if (!orderId || !gameId || !licenseKey) return false;
+  const order = await getOrderById(env, orderId);
+  if (!order || order.status !== 'PAID') return false;
+  return order.licenseKeys[gameId] === licenseKey;
+}
+
 export function resetMemoryAdminForTest(): void {
   memoryAdminPasswordHash = null;
   memorySessionSecret = null;
+  memoryCatalogGames = null;
+  memoryHostedHtmlGames.clear();
 }
+
 

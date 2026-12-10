@@ -9,11 +9,16 @@ import {
   getAdminPasswordHash,
   saveAdminPasswordHash,
   getOrCreateSessionSecret,
+  listCatalogGames,
+  upsertCatalogGame,
+  getHostedGameHtml,
+  deleteCatalogGame,
+  verifyPaidOrderLicense,
   KVNamespace,
   CloudflareEnv
 } from './store';
 import { PWA_GAMES } from '../data/games';
-import { Order } from '../types';
+import { Game, Order } from '../types';
 
 function createMockKV(): KVNamespace {
   const store = new Map<string, string>();
@@ -97,4 +102,63 @@ test('Cloudflare KV admin password hash locks after first claim and persists ses
   assert.equal(secret1.length, 64);
   assert.equal(secret1, secret2);
 });
+
+test('Cloudflare KV catalog CRUD saves custom game, hosted HTML, deletes cleanly, and verifies paid license', async () => {
+  const env: CloudflareEnv = {
+    ORDERS_KV: createMockKV()
+  };
+
+  const initial = await listCatalogGames(env);
+  assert.equal(initial.length, PWA_GAMES.length);
+
+  const customGame: Game = {
+    id: 'silat-legend-pwa',
+    title: 'Silat Legend PWA',
+    slug: 'silat-legend',
+    price: 20,
+    category: 'Aksi',
+    rating: 5,
+    reviewsCount: 0,
+    players: '1 Pemain',
+    description: 'Game aksi silat Nusantara dalam format HTML5.',
+    longDescription: 'Game aksi silat Nusantara dalam format HTML5.',
+    features: ['Main Offline'],
+    icon: '⚔️',
+    coverImage: '',
+    screenshots: [],
+    fileSize: '1.2 MB',
+    demoAvailable: false,
+    demoType: 'external-url',
+    hasHostedHtml: true,
+    isCustom: true,
+    published: true
+  };
+
+  const updated = await upsertCatalogGame(env, customGame, '<!doctype html><html><body>Silat</body></html>');
+  assert.equal(updated[0].id, 'silat-legend-pwa');
+  assert.equal(await getHostedGameHtml(env, 'silat-legend-pwa'), '<!doctype html><html><body>Silat</body></html>');
+
+  await saveOrder(env, {
+    orderId: 'JOM-SILAT-1',
+    customerName: 'Zaki',
+    customerEmail: 'zaki@example.com',
+    customerPhone: '0123456789',
+    items: [{ game: customGame, quantity: 1 }],
+    subtotal: 20,
+    discount: 0,
+    totalAmount: 20,
+    status: 'PAID',
+    createdAt: new Date().toISOString(),
+    licenseKeys: { 'silat-legend-pwa': 'PWA-SILA-1234-ABCD' },
+    accessUrls: {}
+  });
+
+  assert.equal(await verifyPaidOrderLicense(env, 'JOM-SILAT-1', 'silat-legend-pwa', 'PWA-SILA-1234-ABCD'), true);
+  assert.equal(await verifyPaidOrderLicense(env, 'JOM-SILAT-1', 'silat-legend-pwa', 'WRONG-KEY'), false);
+
+  const del = await deleteCatalogGame(env, 'silat-legend-pwa');
+  assert.equal(del.deleted, true);
+  assert.equal(await getHostedGameHtml(env, 'silat-legend-pwa'), null);
+});
+
 

@@ -17,7 +17,12 @@ export interface Game {
   screenshots: string[];
   fileSize: string; // e.g. "3.2 MB"
   demoAvailable: boolean;
-  demoType: 'space-defender' | 'cyber-runner' | 'memory-puzzle';
+  demoType: 'space-defender' | 'cyber-runner' | 'memory-puzzle' | 'external-url';
+  gameUrl?: string;
+  demoUrl?: string;
+  hasHostedHtml?: boolean;
+  isCustom?: boolean;
+  published?: boolean;
 }
 
 export interface CartItem {

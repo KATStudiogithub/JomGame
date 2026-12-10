@@ -66,7 +66,7 @@ export default function App() {
   // Modals state
   const [detailsGame, setDetailsGame] = useState<Game | null>(null);
   const [demoGame, setDemoGame] = useState<Game | null>(null);
-  const [playingGame, setPlayingGame] = useState<{ game: Game; licenseKey: string } | null>(null);
+  const [playingGame, setPlayingGame] = useState<{ game: Game; licenseKey: string; orderId?: string } | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [checkoutCoupon, setCheckoutCoupon] = useState<string | undefined>();
@@ -106,6 +106,20 @@ export default function App() {
     }
   }, []);
 
+  const loadGames = useCallback(async () => {
+    try {
+      const res = await fetch('/api/games');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          setGames(data);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     fetch('/api/config')
       .then(res => res.json())
@@ -117,14 +131,7 @@ export default function App() {
       )
       .catch(() => {});
 
-    fetch('/api/games')
-      .then(res => res.json())
-      .then(data => {
-        if (Array.isArray(data) && data.length > 0) {
-          setGames(data);
-        }
-      })
-      .catch(() => {});
+    loadGames();
 
     fetch('/api/admin/session', { credentials: 'include' })
       .then(res => (res.ok ? res.json() : { authenticated: false }))
@@ -157,7 +164,7 @@ export default function App() {
     } else if (viewParam === 'order-status' || orderIdParam) {
       setActiveTab('library');
     }
-  }, [loadOrders]);
+  }, [loadOrders, loadGames]);
 
   // Cart operations
   const handleAddToCart = (game: Game) => {
@@ -393,7 +400,7 @@ export default function App() {
         {activeTab === 'library' && (
           <OrderLibraryView
             orders={orders}
-            onPlayGame={(game, key) => setPlayingGame({ game, licenseKey: key })}
+            onPlayGame={(game, key, orderId) => setPlayingGame({ game, licenseKey: key, orderId })}
             onOpenSimulator={handleOpenSimulator}
             onRefreshOrders={() => loadOrders()}
             allowSimulator={allowCustomerSimulator}
@@ -412,6 +419,7 @@ export default function App() {
               onLogout={handleAdminLogout}
               onUnauthorized={handleAdminUnauthorized}
               onBackToStore={() => setActiveTab('catalog')}
+              onCatalogUpdated={loadGames}
             />
           ) : (
             <AdminLoginView
@@ -523,6 +531,7 @@ export default function App() {
         <FullGamePlayerModal
           game={playingGame.game}
           licenseKey={playingGame.licenseKey}
+          orderId={playingGame.orderId}
           onClose={() => setPlayingGame(null)}
         />
       )}

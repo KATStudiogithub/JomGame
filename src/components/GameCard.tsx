@@ -1,6 +1,7 @@
 import React from 'react';
 import { Star, Play, ShoppingCart, Check, HardDrive, WifiOff } from 'lucide-react';
 import { Game } from '../types';
+import { GameCoverImage } from './GameCoverImage';
 
 interface GameCardProps {
   game: Game;
@@ -27,13 +28,13 @@ export const GameCard: React.FC<GameCardProps> = ({
     <div className="group relative bg-slate-900/90 rounded-2xl border border-slate-800 hover:border-indigo-500/50 transition-all duration-300 overflow-hidden flex flex-col shadow-lg hover:shadow-indigo-500/10 hover:-translate-y-1">
       {/* Cover Image & Badges */}
       <div className="relative aspect-[16/9] w-full overflow-hidden bg-slate-950">
-        <img
+        <GameCoverImage
           src={game.coverImage}
           alt={game.title}
-          loading="lazy"
+          icon={game.icon}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-transparent to-transparent opacity-80" />
+        <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-transparent to-transparent opacity-80 pointer-events-none" />
 
         {/* Top Badges */}
         <div className="absolute top-3 left-3 flex flex-wrap gap-1.5 items-center">

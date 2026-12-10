@@ -1,17 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Volume2, VolumeX, Maximize, RotateCcw, ShieldCheck, Wifi, Award, ArrowLeft } from 'lucide-react';
+import { X, Volume2, VolumeX, Maximize, RotateCcw, ShieldCheck, Wifi, Award, ArrowLeft, ExternalLink } from 'lucide-react';
 import { Game } from '../types';
 import { playSound } from '../utils/audio';
+import { sanitizeExternalHttpUrl } from '../utils/catalog';
 
 interface FullGamePlayerModalProps {
   game: Game | null;
   licenseKey: string;
+  orderId?: string;
   onClose: () => void;
 }
 
 export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
   game,
   licenseKey,
+  orderId,
   onClose
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -21,8 +24,14 @@ export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
   const [isGameOver, setIsGameOver] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
 
+  const safeExternalUrl = sanitizeExternalHttpUrl(game?.gameUrl);
+  const hostedGameSrc = game?.hasHostedHtml
+    ? `/api/hosted-games/${encodeURIComponent(game.id)}?orderId=${encodeURIComponent(orderId || '')}&license=${encodeURIComponent(licenseKey)}`
+    : null;
+  const usesIframePlayer = Boolean(hostedGameSrc || safeExternalUrl);
+
   useEffect(() => {
-    if (!game) return;
+    if (!game || usesIframePlayer) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -250,7 +259,7 @@ export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
       canvas.removeEventListener('mousemove', onMouseMove);
       canvas.removeEventListener('click', onClick);
     };
-  }, [game, soundOn]);
+  }, [game, soundOn, usesIframePlayer]);
 
   if (!game) return null;
 
@@ -292,30 +301,46 @@ export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
           </div>
         </div>
 
-        {/* Center Score */}
-        <div className="hidden sm:flex items-center gap-4 text-xs font-mono">
-          <div className="px-3 py-1 rounded bg-slate-800 border border-slate-700">
-            MARKAH: <strong className="text-amber-400 text-sm ml-1">{score}</strong>
+        {/* Center Score (built-in player only) */}
+        {!usesIframePlayer && (
+          <div className="hidden sm:flex items-center gap-4 text-xs font-mono">
+            <div className="px-3 py-1 rounded bg-slate-800 border border-slate-700">
+              MARKAH: <strong className="text-amber-400 text-sm ml-1">{score}</strong>
+            </div>
+            <div className="px-3 py-1 rounded bg-slate-800 border border-slate-700 text-slate-400">
+              REKOD: <strong className="text-slate-200 text-sm ml-1">{highScore}</strong>
+            </div>
           </div>
-          <div className="px-3 py-1 rounded bg-slate-800 border border-slate-700 text-slate-400">
-            REKOD: <strong className="text-slate-200 text-sm ml-1">{highScore}</strong>
-          </div>
-        </div>
+        )}
 
         {/* Right Tools */}
         <div className="flex items-center space-x-2">
+          {safeExternalUrl && (
+            <a
+              href={safeExternalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+            >
+              <span>Buka Tab Penuh / Pasang PWA</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+
           <span className="hidden md:flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
             <Wifi className="w-3 h-3" />
             PWA Offline Aktif
           </span>
 
-          <button
-            onClick={() => setSoundOn(!soundOn)}
-            aria-label="Audio"
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
-          >
-            {soundOn ? <Volume2 className="w-4 h-4 text-indigo-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
-          </button>
+          {!usesIframePlayer && (
+            <button
+              onClick={() => setSoundOn(!soundOn)}
+              aria-label="Audio"
+              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
+            >
+              {soundOn ? <Volume2 className="w-4 h-4 text-indigo-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
+            </button>
+          )}
 
           <button
             onClick={toggleFullscreen}
@@ -335,39 +360,61 @@ export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
         </div>
       </div>
 
-      {/* Main Canvas Frame */}
+      {/* Main Viewport: Hosted HTML5 / External PWA URL / Built-in Canvas */}
       <div className="relative flex-1 bg-slate-950 flex items-center justify-center overflow-hidden">
-        <canvas
-          ref={canvasRef}
-          className="w-full h-full max-h-[85vh] object-contain cursor-crosshair"
-        />
+        {hostedGameSrc ? (
+          <iframe
+            title={game.title}
+            src={hostedGameSrc}
+            sandbox="allow-scripts allow-pointer-lock allow-forms"
+            className="w-full h-full border-0 bg-black"
+          />
+        ) : safeExternalUrl ? (
+          <iframe
+            title={game.title}
+            src={safeExternalUrl}
+            sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups"
+            className="w-full h-full border-0 bg-black"
+          />
+        ) : (
+          <>
+            <canvas
+              ref={canvasRef}
+              className="w-full h-full max-h-[85vh] object-contain cursor-crosshair"
+            />
 
-        {isGameOver && (
-          <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-in zoom-in-95">
-            <Award className="w-12 h-12 text-amber-400 mb-2 animate-bounce" />
-            <h4 className="text-3xl font-black text-rose-500">Misi Selesai</h4>
-            <p className="text-sm text-slate-300 mt-1 mb-4">
-              Markah Anda: <strong className="text-white text-xl">{score}</strong>
-            </p>
-            <div className="flex gap-3">
-              <button
-                onClick={() => {
-                  setIsGameOver(false);
-                  setScore(0);
-                }}
-                className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-lg shadow-indigo-600/30 flex items-center gap-2 transition"
-              >
-                <RotateCcw className="w-4 h-4" />
-                Main Semula
-              </button>
-            </div>
-          </div>
+            {isGameOver && (
+              <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-in zoom-in-95">
+                <Award className="w-12 h-12 text-amber-400 mb-2 animate-bounce" />
+                <h4 className="text-3xl font-black text-rose-500">Misi Selesai</h4>
+                <p className="text-sm text-slate-300 mt-1 mb-4">
+                  Markah Anda: <strong className="text-white text-xl">{score}</strong>
+                </p>
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => {
+                      setIsGameOver(false);
+                      setScore(0);
+                    }}
+                    className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-lg shadow-indigo-600/30 flex items-center gap-2 transition"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    Main Semula
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 
       {/* Footer controls tip */}
       <div className="bg-slate-900 border-t border-slate-800 px-4 py-2 text-center text-[11px] text-slate-400">
-        Kawalan: Tetikus atau Papan Kekunci (A/D/Panah untuk bergerak, Spacebar/Klik untuk tembak meriam berkembar).
+        {safeExternalUrl
+          ? 'Jika game meminta pemasangan ke Skrin Utama atau tidak dipaparkan di dalam bingkai, klik "Buka Tab Penuh / Pasang PWA".'
+          : hostedGameSrc
+          ? 'Permainan HTML5 berlesen dimuatkan terus daripada storan selamat JomGame.'
+          : 'Kawalan: Tetikus atau Papan Kekunci (A/D/Panah untuk bergerak, Spacebar/Klik untuk tembak meriam berkembar).'}
       </div>
     </div>
   );

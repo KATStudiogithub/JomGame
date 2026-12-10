@@ -234,7 +234,67 @@ test('Admin setup, login, dashboard authorization, and public endpoint isolation
   );
   assert.equal(oldPwLogin.status, 401);
 
-  // 12. Logout clears persistent cookie
+  // 12. Admin catalog management: create hosted HTML5 game, update, verify customer visibility & licensed playback
+  const createGameRes = await handleApiRequest(
+    new Request('https://jomgame.test/api/admin/games', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: loginCookie,
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      },
+      body: JSON.stringify({
+        title: 'Benteng Melaka PWA',
+        category: 'RPG',
+        price: 14.5,
+        description: 'Permainan strategi mempertahankan kota Melaka dalam HTML5.',
+        hostedHtml: '<!doctype html><html><body><canvas id="g"></canvas></body></html>',
+        fileSize: '0.8 MB'
+      })
+    }),
+    env
+  );
+  assert.equal(createGameRes.status, 201);
+  const createdBody = (await createGameRes.json()) as { game: { id: string; title: string } };
+  const newGameId = createdBody.game.id;
+
+  const publicGamesRes = await handleApiRequest(new Request('https://jomgame.test/api/games'), env);
+  const publicGames = (await publicGamesRes.json()) as Array<{ id: string }>;
+  assert.equal(publicGames.some(g => g.id === newGameId), true);
+
+  // Unauthenticated access to hosted game HTML is blocked
+  const blockedHosted = await handleApiRequest(
+    new Request(`https://jomgame.test/api/hosted-games/${encodeURIComponent(newGameId)}`),
+    env
+  );
+  assert.equal(blockedHosted.status, 403);
+
+  // Admin session can preview hosted HTML with sandbox CSP header
+  const adminHosted = await handleApiRequest(
+    new Request(`https://jomgame.test/api/hosted-games/${encodeURIComponent(newGameId)}`, {
+      headers: { Cookie: loginCookie }
+    }),
+    env
+  );
+  assert.equal(adminHosted.status, 200);
+  assert.ok((adminHosted.headers.get('content-security-policy') || '').includes('sandbox allow-scripts'));
+
+  // Delete custom game cleanly
+  const deleteGameRes = await handleApiRequest(
+    new Request(`https://jomgame.test/api/admin/games/${encodeURIComponent(newGameId)}`, {
+      method: 'DELETE',
+      headers: {
+        Cookie: loginCookie,
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      }
+    }),
+    env
+  );
+  assert.equal(deleteGameRes.status, 200);
+
+  // 13. Logout clears persistent cookie
   const logoutRes = await handleApiRequest(
     new Request('https://jomgame.test/api/admin/logout', {
       method: 'POST',
