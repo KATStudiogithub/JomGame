@@ -1,30 +1,22 @@
 import React from 'react';
-import { Sparkles, Zap, Shield, Smartphone, WifiOff, Download, ChevronRight } from 'lucide-react';
+import { Zap, Shield, Smartphone, WifiOff, ChevronRight } from 'lucide-react';
 
 interface HeroSectionProps {
   onExploreClick: () => void;
-  onOpenCloudRunGuide: () => void;
 }
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
-  onExploreClick,
-  onOpenCloudRunGuide
+  onExploreClick
 }) => {
   return (
     <div className="relative overflow-hidden bg-gradient-to-b from-indigo-950/40 via-slate-900 to-slate-950 border-b border-slate-800 py-12 md:py-16">
-      {/* Background neon glows */}
-      <div className="absolute top-0 left-1/4 w-96 h-96 bg-indigo-600/15 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute top-1/2 right-1/4 w-96 h-96 bg-violet-600/15 rounded-full blur-3xl pointer-events-none" />
-
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
         <div className="text-center max-w-3xl mx-auto">
-          {/* Top pill */}
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 text-xs font-semibold mb-6 animate-pulse">
-            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            <span>Platform E-Dagang Permainan PWA & Gateway ToyyibPay</span>
-          </div>
+          <p className="text-xs font-semibold text-indigo-300 tracking-wide mb-4">
+            Kedai Permainan Digital Malaysia · Pasang Terus di Peranti
+          </p>
 
-          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-tight">
+          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-tight text-balance">
             Main Serta-Merta.{' '}
             <span className="bg-gradient-to-r from-indigo-400 via-sky-300 to-violet-400 bg-clip-text text-transparent">
               Tanpa Had Storan.
@@ -32,24 +24,18 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           </h1>
 
           <p className="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl mx-auto">
-            Kedai permainan <strong className="text-white">Progressive Web App (PWA)</strong> pertama di Malaysia. Pasang ke skrin utama telefon anda dalam 1 saat, main di luar talian (offline), dan bayar selamat melalui FPX bank tempatan dengan ToyyibPay.
+            Nikmati koleksi permainan <strong className="text-white">Progressive Web App (PWA)</strong> ringkas dan pantas. Pasang ke skrin utama telefon anda dalam 1 saat, main di luar talian, dan bayar selamat melalui FPX bank tempatan.
           </p>
 
-          {/* CTA Buttons */}
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3 sm:gap-4">
+          {/* Primary Customer CTA */}
+          <div className="mt-8 flex items-center justify-center">
             <button
+              type="button"
               onClick={onExploreClick}
-              className="px-6 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-xl shadow-indigo-600/30 transition transform hover:-translate-y-0.5 flex items-center gap-2"
+              className="px-6 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-xl shadow-indigo-600/25 transition flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <span>Terokai Katalog Game</span>
               <ChevronRight className="w-4 h-4" />
-            </button>
-
-            <button
-              onClick={onOpenCloudRunGuide}
-              className="px-6 py-3.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 text-slate-200 hover:text-white font-semibold text-sm border border-slate-700 shadow-md transition"
-            >
-              Panduan Cloudflare Pages &amp; ToyyibPay
             </button>
           </div>
         </div>

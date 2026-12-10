@@ -22,13 +22,14 @@ interface OrderLibraryViewProps {
   onPlayGame: (game: Game, licenseKey: string) => void;
   onOpenSimulator: (orderId: string, billCode: string) => void;
   onRefreshOrders: () => void;
+  allowSimulator?: boolean;
 }
 
 export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
   orders,
   onPlayGame,
   onOpenSimulator,
-  onRefreshOrders
+  allowSimulator = false
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -121,16 +122,19 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
                     )}
                     {isPending && (
                       <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5">
+                        <span className="text-amber-400 text-xs font-semibold flex items-center gap-1.5">
                           <Clock className="w-3.5 h-3.5" />
                           Menunggu Bayaran
                         </span>
-                        <button
-                          onClick={() => onOpenSimulator(order.orderId, order.billCode || '')}
-                          className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs shadow transition"
-                        >
-                          Sahkan Sekarang
-                        </button>
+                        {allowSimulator && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSimulator(order.orderId, order.billCode || '')}
+                            className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs shadow transition whitespace-nowrap shrink-0"
+                          >
+                            Sahkan Sekarang
+                          </button>
+                        )}
                       </div>
                     )}
                     {order.status === 'FAILED' && (

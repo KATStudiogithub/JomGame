@@ -14,10 +14,24 @@ export interface CloudflareEnv {
   TOYYIBPAY_CATEGORY_CODE?: string;
   TOYYIBPAY_SANDBOX?: string;
   APP_URL?: string;
+  ADMIN_PASSWORD?: string;
+  SESSION_SECRET?: string;
 }
 
 const ORDERS_INDEX_KEY = 'orders:index';
+const ADMIN_PASSWORD_HASH_KEY = 'admin:password_hash';
+const ADMIN_SESSION_SECRET_KEY = 'admin:session_secret';
+
 const memoryFallbackOrders = new Map<string, Order>();
+let memoryAdminPasswordHash: string | null = null;
+let memorySessionSecret: string | null = null;
+
+function generateRandomHex(byteLength = 32): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+  return Array.from(bytes)
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 export function createSeedDemoOrder(): Order {
   return {
@@ -123,3 +137,58 @@ export async function listOrders(env: CloudflareEnv): Promise<Order[]> {
   const fetched = await Promise.all(ids.map(id => env.ORDERS_KV!.get<Order>(`order:${id}`, 'json')));
   return fetched.filter((o): o is Order => Boolean(o));
 }
+
+export async function getOrdersByIds(env: CloudflareEnv, orderIds: string[]): Promise<Order[]> {
+  const uniqueIds = Array.from(new Set(['JOM-DEMO-2026', ...orderIds.filter(Boolean)])).slice(0, 50);
+  const fetched = await Promise.all(uniqueIds.map(id => getOrderById(env, id)));
+  return fetched
+    .filter((o): o is Order => Boolean(o))
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export async function getAdminPasswordHash(env: CloudflareEnv): Promise<string | null> {
+  if (!env.ORDERS_KV) {
+    return memoryAdminPasswordHash;
+  }
+  const stored = await env.ORDERS_KV.get(ADMIN_PASSWORD_HASH_KEY, 'text');
+  return stored || null;
+}
+
+export async function saveAdminPasswordHash(env: CloudflareEnv, hash: string): Promise<boolean> {
+  if (!env.ORDERS_KV) {
+    if (memoryAdminPasswordHash) return false;
+    memoryAdminPasswordHash = hash;
+    return true;
+  }
+  const existing = await env.ORDERS_KV.get(ADMIN_PASSWORD_HASH_KEY, 'text');
+  if (existing) return false;
+  await env.ORDERS_KV.put(ADMIN_PASSWORD_HASH_KEY, hash);
+  return true;
+}
+
+export async function getOrCreateSessionSecret(env: CloudflareEnv): Promise<string> {
+  const envSecret = (env.SESSION_SECRET || '').trim();
+  if (envSecret) {
+    return envSecret;
+  }
+
+  if (!env.ORDERS_KV) {
+    if (!memorySessionSecret) {
+      memorySessionSecret = generateRandomHex(32);
+    }
+    return memorySessionSecret;
+  }
+
+  const stored = await env.ORDERS_KV.get(ADMIN_SESSION_SECRET_KEY, 'text');
+  if (stored) return stored;
+
+  const created = generateRandomHex(32);
+  await env.ORDERS_KV.put(ADMIN_SESSION_SECRET_KEY, created);
+  return created;
+}
+
+export function resetMemoryAdminForTest(): void {
+  memoryAdminPasswordHash = null;
+  memorySessionSecret = null;
+}
+

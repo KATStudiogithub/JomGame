@@ -198,12 +198,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <span className="text-xs text-slate-400">Maybank2u, CIMB, Bank Islam, RHB, Public Bank dll.</span>
                   </div>
                 </div>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  {isConfigured && !isSandbox ? 'Live FPX' : isConfigured ? 'Sandbox' : 'Simulator'}
+                <span className="text-xs font-semibold text-emerald-400">
+                  {isConfigured && !isSandbox ? 'Rasmi & Selamat' : 'Mod Ujian'}
                 </span>
               </div>
 
-              {/* Show Sandbox Simulator toggle ONLY when not in Live Production mode */}
               {(!isConfigured || isSandbox) && (
                 <label className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-900/60 border border-slate-700/60 cursor-pointer text-xs text-slate-300">
                   <input
@@ -215,8 +214,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   />
                   <span>
                     {isConfigured
-                      ? 'Gunakan ToyyibPay FPX Sandbox Simulator (Mod Ujian Interaktif)'
-                      : 'Mod Simulator aktif (Kunci ToyyibPay belum disambung pada persekitaran ini)'}
+                      ? 'Gunakan Simulator Ujian Interaktif (Mod Sandbox)'
+                      : 'Mod Ujian Simulator aktif untuk pratonton'}
                   </span>
                 </label>
               )}

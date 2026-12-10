@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Navbar } from './components/Navbar';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Navbar, ActiveViewTab } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { GameCard } from './components/GameCard';
 import { GameDetailsModal } from './components/GameDetailsModal';
@@ -9,11 +9,37 @@ import { CartDrawer } from './components/CartDrawer';
 import { CheckoutModal } from './components/CheckoutModal';
 import { ToyyibPaySimulatorModal } from './components/ToyyibPaySimulatorModal';
 import { OrderLibraryView } from './components/OrderLibraryView';
-import { CloudRunGuideModal } from './components/CloudRunGuideModal';
+import { AdminLoginView } from './components/AdminLoginView';
+import { AdminDashboardView } from './components/AdminDashboardView';
 import { PWA_GAMES } from './data/games';
 import { Game, CartItem, Order } from './types';
-import { Search, SlidersHorizontal, Sparkles, ShieldCheck, Heart, Terminal, Check } from 'lucide-react';
+import { Search, SlidersHorizontal, Check, Lock } from 'lucide-react';
 import { playSound } from './utils/audio';
+
+const CUSTOMER_ORDERS_STORAGE_KEY = 'jomgame_my_orders';
+
+function readStoredCustomerOrderIds(): string[] {
+  try {
+    const raw = localStorage.getItem(CUSTOMER_ORDERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendStoredCustomerOrderId(orderId: string): string[] {
+  const existing = readStoredCustomerOrderIds();
+  if (existing.includes(orderId)) return existing;
+  const updated = [orderId, ...existing].slice(0, 50);
+  try {
+    localStorage.setItem(CUSTOMER_ORDERS_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // ignore
+  }
+  return updated;
+}
 
 export default function App() {
   const [games, setGames] = useState<Game[]>(PWA_GAMES);
@@ -27,10 +53,14 @@ export default function App() {
   });
 
   const [orders, setOrders] = useState<Order[]>([]);
-  const [activeTab, setActiveTab] = useState<'catalog' | 'library' | 'cloudrun' | 'simulator'>('catalog');
+  const [activeTab, setActiveTab] = useState<ActiveViewTab>('catalog');
   const [selectedCategory, setSelectedCategory] = useState<string>('Semua');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'popular' | 'price-asc' | 'price-desc' | 'rating'>('popular');
+
+  // Admin auth token held strictly in memory (never persisted to localStorage/sessionStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(null);
 
   // Modals state
   const [detailsGame, setDetailsGame] = useState<Game | null>(null);
@@ -42,14 +72,12 @@ export default function App() {
   const [simulatorState, setSimulatorState] = useState<{ orderId: string; billCode: string; totalAmount?: number } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Server & ToyyibPay configuration state
+  // Minimal public checkout mode flags
   const [serverConfig, setServerConfig] = useState({
     isSandbox: true,
-    isConfigured: false,
-    appUrl: ''
+    isConfigured: false
   });
 
-  // Save cart to localStorage
   useEffect(() => {
     try {
       localStorage.setItem('jomgame_cart', JSON.stringify(cart));
@@ -63,10 +91,11 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  // Fetch games, server config, and orders
-  const loadOrders = async () => {
+  const loadOrders = useCallback(async (extraOrderId?: string) => {
     try {
-      const res = await fetch('/api/orders');
+      const ids = extraOrderId ? appendStoredCustomerOrderId(extraOrderId) : readStoredCustomerOrderIds();
+      const query = ids.length > 0 ? `?ids=${encodeURIComponent(ids.join(','))}` : '';
+      const res = await fetch(`/api/orders${query}`);
       if (res.ok) {
         const data = await res.json();
         setOrders(data);
@@ -74,12 +103,17 @@ export default function App() {
     } catch {
       // Server might still be booting
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetch('/api/config')
       .then(res => res.json())
-      .then(data => setServerConfig(data))
+      .then(data =>
+        setServerConfig({
+          isSandbox: Boolean(data.isSandbox),
+          isConfigured: Boolean(data.isConfigured)
+        })
+      )
       .catch(() => {});
 
     fetch('/api/games')
@@ -91,21 +125,28 @@ export default function App() {
       })
       .catch(() => {});
 
-    loadOrders();
-
-    // Check URL parameters for ToyyibPay return redirects
     const params = new URLSearchParams(window.location.search);
     const viewParam = params.get('view');
     const orderIdParam = params.get('order_id');
     const billCodeParam = params.get('bill_code') || params.get('billcode');
+    const adminParam = params.get('admin');
+
+    if (adminParam === '1' || window.location.hash === '#admin') {
+      setActiveTab('admin');
+    }
+
+    if (orderIdParam) {
+      appendStoredCustomerOrderId(orderIdParam);
+    }
+
+    loadOrders(orderIdParam || undefined);
 
     if (viewParam === 'simulator' && orderIdParam && billCodeParam) {
       setSimulatorState({ orderId: orderIdParam, billCode: billCodeParam });
     } else if (viewParam === 'order-status' || orderIdParam) {
       setActiveTab('library');
-      loadOrders();
     }
-  }, []);
+  }, [loadOrders]);
 
   // Cart operations
   const handleAddToCart = (game: Game) => {
@@ -140,6 +181,7 @@ export default function App() {
   };
 
   const handleOpenSimulator = (orderId: string, billCode: string) => {
+    appendStoredCustomerOrderId(orderId);
     const targetOrder = orders.find(o => o.orderId === orderId);
     setSimulatorState({
       orderId,
@@ -149,12 +191,33 @@ export default function App() {
   };
 
   const handlePaymentCompleted = (orderId: string) => {
+    appendStoredCustomerOrderId(orderId);
     setSimulatorState(null);
     setIsCheckoutOpen(false);
     setCart([]);
-    loadOrders();
+    loadOrders(orderId);
     setActiveTab('library');
-    showToast('Tahniah! Bayaran FPX ToyyibPay anda berjaya disahkan.');
+    showToast('Tahniah! Bayaran FPX anda berjaya disahkan.');
+  };
+
+  const handleAdminAuthenticated = (token: string) => {
+    setAdminToken(token);
+    setAdminSessionNotice(null);
+    setActiveTab('admin');
+    showToast('Log masuk pentadbir berjaya.');
+  };
+
+  const handleAdminLogout = () => {
+    setAdminToken(null);
+    setAdminSessionNotice(null);
+    setActiveTab('catalog');
+    showToast('Anda telah log keluar daripada panel pentadbir.');
+  };
+
+  const handleAdminUnauthorized = () => {
+    setAdminToken(null);
+    setAdminSessionNotice('Sesi admin telah tamat tempoh. Sila log masuk semula.');
+    setActiveTab('admin');
   };
 
   // Filter & sorting logic
@@ -173,14 +236,16 @@ export default function App() {
       if (sortBy === 'price-asc') return a.price - b.price;
       if (sortBy === 'price-desc') return b.price - a.price;
       if (sortBy === 'rating') return b.rating - a.rating;
-      return b.reviewsCount - a.reviewsCount; // popular
+      return b.reviewsCount - a.reviewsCount;
     });
+
+  const allowCustomerSimulator = !serverConfig.isConfigured || serverConfig.isSandbox;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-indigo-600 selection:text-white">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl bg-indigo-600 text-white font-medium text-xs shadow-2xl flex items-center gap-2 border border-indigo-400 animate-in slide-in-from-bottom-5">
+        <div className="fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl bg-indigo-600 text-white font-medium text-xs shadow-2xl flex items-center gap-2 border border-indigo-400">
           <Check className="w-4 h-4 text-emerald-300" />
           <span>{toastMessage}</span>
         </div>
@@ -192,34 +257,30 @@ export default function App() {
         onOpenCart={() => setIsCartOpen(true)}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        isSandbox={serverConfig.isSandbox}
-        isConfigured={serverConfig.isConfigured}
+        isAdminAuthenticated={Boolean(adminToken)}
       />
 
       {/* View routing */}
       <main className="flex-1">
         {activeTab === 'catalog' && (
           <div>
-            {/* Hero Banner */}
             <HeroSection
               onExploreClick={() => {
                 const el = document.getElementById('catalog-section');
                 if (el) el.scrollIntoView({ behavior: 'smooth' });
               }}
-              onOpenCloudRunGuide={() => setActiveTab('cloudrun')}
             />
 
-            {/* Catalog Section */}
             <div id="catalog-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-8">
               {/* Filter, Search & Sort Bar */}
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 rounded-2xl bg-slate-900/80 border border-slate-800 backdrop-blur-sm">
-                {/* Categories */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-2 lg:pb-0 scrollbar-none">
                   {categories.map(cat => (
                     <button
+                      type="button"
                       key={cat}
                       onClick={() => setSelectedCategory(cat)}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition ${
                         selectedCategory === cat
                           ? 'bg-indigo-600 text-white shadow-sm'
                           : 'bg-slate-800/80 text-slate-400 hover:text-white hover:bg-slate-800'
@@ -230,7 +291,6 @@ export default function App() {
                   ))}
                 </div>
 
-                {/* Search & Sort */}
                 <div className="flex items-center gap-2.5">
                   <div className="relative flex-1 sm:w-64">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -278,6 +338,7 @@ export default function App() {
                 <div className="text-center py-16 bg-slate-900/50 rounded-2xl border border-slate-800 p-8">
                   <p className="text-slate-400 text-sm">Tiada permainan ditemui untuk carian "{searchQuery}".</p>
                   <button
+                    type="button"
                     onClick={() => {
                       setSearchQuery('');
                       setSelectedCategory('Semua');
@@ -292,53 +353,72 @@ export default function App() {
           </div>
         )}
 
-        {/* View: My Library & License Keys */}
+        {/* View: Customer Library & License Keys */}
         {activeTab === 'library' && (
           <OrderLibraryView
             orders={orders}
             onPlayGame={(game, key) => setPlayingGame({ game, licenseKey: key })}
             onOpenSimulator={handleOpenSimulator}
-            onRefreshOrders={loadOrders}
+            onRefreshOrders={() => loadOrders()}
+            allowSimulator={allowCustomerSimulator}
           />
         )}
 
-        {/* View: Cloud Run & ToyyibPay deployment hub */}
-        {activeTab === 'cloudrun' && (
-          <CloudRunGuideModal />
+        {/* View: Protected Admin Login / Admin Dashboard */}
+        {activeTab === 'admin' && (
+          adminToken ? (
+            <AdminDashboardView
+              adminToken={adminToken}
+              onLogout={handleAdminLogout}
+              onUnauthorized={handleAdminUnauthorized}
+              onBackToStore={() => setActiveTab('catalog')}
+            />
+          ) : (
+            <AdminLoginView
+              onAuthenticated={handleAdminAuthenticated}
+              onBackToStore={() => setActiveTab('catalog')}
+              sessionExpiredMessage={adminSessionNotice}
+            />
+          )
         )}
       </main>
 
-      {/* Footer */}
+      {/* Clean Customer Footer (no developer/admin guides exposed) */}
       <footer className="bg-slate-950 border-t border-slate-900 text-slate-400 text-xs py-10 mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="flex items-center space-x-2">
-              <span className="font-extrabold text-white text-base">JomGame PWA</span>
+              <span className="font-extrabold text-white text-base">JomGame</span>
               <span className="text-slate-600">|</span>
-              <span className="text-slate-400">Platform E-Dagang Permainan PWA & Gateway ToyyibPay Malaysia</span>
+              <span className="text-slate-400">Kedai Permainan Digital PWA Rasmi Malaysia</span>
             </div>
 
-            <div className="flex items-center gap-4 text-[11px]">
-              <span className="px-2 py-1 rounded bg-slate-900 text-slate-300 border border-slate-800">
-                FPX ToyyibPay Ready
-              </span>
-              <span className="px-2 py-1 rounded bg-slate-900 text-slate-300 border border-slate-800">
-                Google Cloud Run Container
-              </span>
-              <span className="px-2 py-1 rounded bg-slate-900 text-slate-300 border border-slate-800">
-                100% Offline PWA
-              </span>
+            <div className="flex items-center gap-3 text-[11px] text-slate-400">
+              <span>Bayaran FPX Selamat</span>
+              <span aria-hidden="true">·</span>
+              <span>Main Luar Talian</span>
+              <span aria-hidden="true">·</span>
+              <span>Kunci Lesen Serta-Merta</span>
             </div>
           </div>
 
           <div className="pt-4 border-t border-slate-900 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-500 gap-2">
-            <p>© {new Date().getFullYear()} JomGame Store. Hak cipta terpelihara. Dibina dengan Vite, React, Node.js Express & ToyyibPay.</p>
+            <p>© {new Date().getFullYear()} JomGame Store. Hak cipta terpelihara.</p>
             <div className="flex items-center gap-4">
-              <button onClick={() => setActiveTab('cloudrun')} className="hover:text-slate-300 transition">
-                Panduan Cloud Run
-              </button>
-              <button onClick={() => setActiveTab('library')} className="hover:text-slate-300 transition">
+              <button
+                type="button"
+                onClick={() => setActiveTab('library')}
+                className="hover:text-slate-300 transition whitespace-nowrap shrink-0"
+              >
                 Kunci Lesen Saya
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className="inline-flex items-center gap-1 hover:text-slate-300 transition whitespace-nowrap shrink-0"
+              >
+                <Lock className="w-3 h-3" />
+                {adminToken ? 'Panel Admin' : 'Log Masuk Admin'}
               </button>
             </div>
           </div>
@@ -409,3 +489,4 @@ export default function App() {
     </div>
   );
 }
+

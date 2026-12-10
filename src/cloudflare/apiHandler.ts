@@ -8,11 +8,23 @@ import {
   buildToyyibPayFormData
 } from '../utils/toyyibpay';
 import {
+  hashPassword,
+  verifyPassword,
+  verifyPlainPasswordConstantTime,
+  signAdminToken,
+  verifyAdminToken,
+  extractBearerToken
+} from '../utils/adminAuth';
+import {
   CloudflareEnv,
   saveOrder,
   getOrderById,
   getOrderByBillCode,
-  listOrders
+  listOrders,
+  getOrdersByIds,
+  getAdminPasswordHash,
+  saveAdminPasswordHash,
+  getOrCreateSessionSecret
 } from './store';
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -52,6 +64,14 @@ function getToyyibPayConfig(env: CloudflareEnv, requestUrl: string) {
   };
 }
 
+async function authenticateAdminRequest(request: Request, env: CloudflareEnv): Promise<boolean> {
+  const token = extractBearerToken(request.headers.get('authorization'));
+  if (!token) return false;
+  const secret = await getOrCreateSessionSecret(env);
+  const result = await verifyAdminToken(token, secret);
+  return result.valid;
+}
+
 async function parseRequestBody(request: Request): Promise<Record<string, unknown>> {
   const contentType = request.headers.get('content-type') || '';
 
@@ -88,44 +108,196 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
   const method = request.method.toUpperCase();
 
   try {
-    // 1. Health Check
+    // 1. Minimal Health Check
     if (path === '/api/health' && method === 'GET') {
       return jsonResponse({
         status: 'healthy',
-        timestamp: new Date().toISOString(),
-        service: 'JomGame PWA Storefront & ToyyibPay Gateway',
-        platform: 'cloudflare-workers',
-        kvBound: Boolean(env.ORDERS_KV)
+        timestamp: new Date().toISOString()
       });
     }
 
-    // 2. Runtime Config
+    // 2. Public Runtime Config (minimal checkout flags only — no admin diagnostics)
     if (path === '/api/config' && method === 'GET') {
       const config = getToyyibPayConfig(env, request.url);
       return jsonResponse({
         isSandbox: config.isSandbox,
-        isConfigured: config.isConfigured,
-        appUrl: config.appUrl,
-        baseUrl: config.baseUrl,
-        hasSecretKey: Boolean(config.secretKey && config.secretKey !== 'your_toyyibpay_user_secret_key'),
-        hasCategoryCode: Boolean(config.categoryCode && config.categoryCode !== 'your_toyyibpay_category_code'),
-        platform: 'cloudflare-workers',
-        kvBound: Boolean(env.ORDERS_KV)
+        isConfigured: config.isConfigured
       });
     }
 
-    // 3. Game Catalog
+    // 3. Admin Auth Status
+    if (path === '/api/admin/status' && method === 'GET') {
+      const envPassword = (env.ADMIN_PASSWORD || '').trim();
+      const storedHash = await getAdminPasswordHash(env);
+      const authSource = envPassword ? 'env' : storedHash ? 'stored' : 'unclaimed';
+
+      return jsonResponse({
+        configured: Boolean(envPassword || storedHash),
+        setupRequired: !envPassword && !storedHash,
+        authSource
+      });
+    }
+
+    // 4. First-Run One-Time Admin Setup
+    if (path === '/api/admin/setup' && method === 'POST') {
+      const envPassword = (env.ADMIN_PASSWORD || '').trim();
+      const existingHash = await getAdminPasswordHash(env);
+
+      if (envPassword || existingHash) {
+        return jsonResponse(
+          { error: 'Akaun admin telah dikonfigurasi. Sila log masuk menggunakan kata laluan anda.' },
+          403
+        );
+      }
+
+      const body = await parseRequestBody(request);
+      const password = String(body.password || '');
+      const confirmPassword = body.confirmPassword !== undefined ? String(body.confirmPassword) : password;
+
+      if (password.length < 8) {
+        return jsonResponse(
+          { error: 'Kata laluan admin mestilah sekurang-kurangnya 8 aksara.' },
+          400
+        );
+      }
+
+      if (password !== confirmPassword) {
+        return jsonResponse(
+          { error: 'Pengesahan kata laluan tidak sepadan.' },
+          400
+        );
+      }
+
+      const passwordHash = await hashPassword(password);
+      const saved = await saveAdminPasswordHash(env, passwordHash);
+      if (!saved) {
+        return jsonResponse(
+          { error: 'Akaun admin telah pun didaftarkan oleh sesi lain.' },
+          409
+        );
+      }
+
+      const secret = await getOrCreateSessionSecret(env);
+      const session = await signAdminToken(secret);
+
+      return jsonResponse({
+        success: true,
+        token: session.token,
+        expiresAt: session.expiresAt,
+        message: 'Kata laluan admin berjaya didaftarkan.'
+      });
+    }
+
+    // 5. Admin Login
+    if (path === '/api/admin/login' && method === 'POST') {
+      const envPassword = (env.ADMIN_PASSWORD || '').trim();
+      const storedHash = await getAdminPasswordHash(env);
+
+      if (!envPassword && !storedHash) {
+        return jsonResponse(
+          {
+            error: 'Kata laluan admin belum ditetapkan. Sila lengkapkan tetapan awal terlebih dahulu.',
+            setupRequired: true
+          },
+          409
+        );
+      }
+
+      const body = await parseRequestBody(request);
+      const password = String(body.password || '');
+
+      let verified = false;
+      if (envPassword) {
+        verified = await verifyPlainPasswordConstantTime(password, envPassword);
+      } else if (storedHash) {
+        verified = await verifyPassword(password, storedHash);
+      }
+
+      if (!verified) {
+        return jsonResponse({ error: 'Kata laluan admin tidak sah.' }, 401);
+      }
+
+      const secret = await getOrCreateSessionSecret(env);
+      const session = await signAdminToken(secret);
+
+      return jsonResponse({
+        success: true,
+        token: session.token,
+        expiresAt: session.expiresAt
+      });
+    }
+
+    // 6. Admin Session Check
+    if (path === '/api/admin/session' && method === 'GET') {
+      const token = extractBearerToken(request.headers.get('authorization'));
+      if (!token) {
+        return jsonResponse({ authenticated: false }, 401);
+      }
+      const secret = await getOrCreateSessionSecret(env);
+      const result = await verifyAdminToken(token, secret);
+      if (!result.valid) {
+        return jsonResponse({ authenticated: false }, 401);
+      }
+      return jsonResponse({ authenticated: true, expiresAt: result.expiresAt });
+    }
+
+    // 7. Protected Admin Dashboard Data (Full Orders + System Diagnostics)
+    if (path === '/api/admin/dashboard' && method === 'GET') {
+      const isAuthed = await authenticateAdminRequest(request, env);
+      if (!isAuthed) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+
+      const config = getToyyibPayConfig(env, request.url);
+      const orders = await listOrders(env);
+      const envPassword = (env.ADMIN_PASSWORD || '').trim();
+      const storedHash = await getAdminPasswordHash(env);
+
+      const paidOrders = orders.filter(o => o.status === 'PAID');
+      const pendingOrders = orders.filter(o => o.status === 'PENDING');
+      const failedOrders = orders.filter(o => o.status === 'FAILED');
+      const totalRevenue = paidOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+
+      return jsonResponse({
+        config: {
+          isSandbox: config.isSandbox,
+          isConfigured: config.isConfigured,
+          appUrl: config.appUrl,
+          baseUrl: config.baseUrl,
+          hasSecretKey: Boolean(config.secretKey && config.secretKey !== 'your_toyyibpay_user_secret_key'),
+          hasCategoryCode: Boolean(config.categoryCode && config.categoryCode !== 'your_toyyibpay_category_code'),
+          platform: 'cloudflare-workers',
+          kvBound: Boolean(env.ORDERS_KV),
+          authSource: envPassword ? 'env' : storedHash ? 'stored' : 'unclaimed'
+        },
+        summary: {
+          totalOrders: orders.length,
+          paidOrders: paidOrders.length,
+          pendingOrders: pendingOrders.length,
+          failedOrders: failedOrders.length,
+          totalRevenue
+        },
+        orders
+      });
+    }
+
+    // 8. Game Catalog
     if (path === '/api/games' && method === 'GET') {
       return jsonResponse(PWA_GAMES);
     }
 
-    // 4. List Orders
+    // 9. Scoped Customer Orders (only customer's own session IDs + public demo order)
     if (path === '/api/orders' && method === 'GET') {
-      const orders = await listOrders(env);
+      const idsParam = url.searchParams.get('ids') || '';
+      const requestedIds = idsParam
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      const orders = await getOrdersByIds(env, requestedIds);
       return jsonResponse(orders);
     }
 
-    // 5. Get Single Order
+    // 10. Get Single Order (used after payment redirect)
     if (path.startsWith('/api/orders/') && method === 'GET') {
       const orderId = decodeURIComponent(path.slice('/api/orders/'.length));
       const order = await getOrderById(env, orderId);
@@ -135,7 +307,7 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       return jsonResponse(order);
     }
 
-    // 6. ToyyibPay Create Bill
+    // 11. ToyyibPay Create Bill
     if (path === '/api/toyyibpay/create-bill' && method === 'POST') {
       const body = await parseRequestBody(request);
       const customerName = String(body.customerName || '');
@@ -262,7 +434,7 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       });
     }
 
-    // 7. ToyyibPay Webhook Callback (POST)
+    // 12. ToyyibPay Webhook Callback (POST)
     if (path === '/api/toyyibpay/callback' && method === 'POST') {
       const data = await parseRequestBody(request);
       const orderId = String(data.order_id || data.billExternalReferenceNo || '');
@@ -301,7 +473,7 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       return new Response('OK', { status: 200 });
     }
 
-    // 8. ToyyibPay Return Redirect (GET)
+    // 13. ToyyibPay Return Redirect (GET)
     if (path === '/api/toyyibpay/callback' && method === 'GET') {
       const statusId = url.searchParams.get('status_id') || url.searchParams.get('status') || '';
       const billcode = url.searchParams.get('billcode') || '';
@@ -310,8 +482,19 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       return Response.redirect(targetUrl, 302);
     }
 
-    // 9. Simulate Callback (Sandbox Testing)
+    // 14. Simulate Callback (Restricted to Admin when Live Production is active)
     if (path === '/api/toyyibpay/simulate-callback' && method === 'POST') {
+      const config = getToyyibPayConfig(env, request.url);
+      if (config.isConfigured && !config.isSandbox) {
+        const isAuthed = await authenticateAdminRequest(request, env);
+        if (!isAuthed) {
+          return jsonResponse(
+            { error: 'Simulasi manual tidak dibenarkan dalam mod Live FPX tanpa pengesahan Admin.' },
+            403
+          );
+        }
+      }
+
       const body = await parseRequestBody(request);
       const orderId = String(body.orderId || '');
       const status = String(body.status || '1');
@@ -361,3 +544,4 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
     );
   }
 }
+

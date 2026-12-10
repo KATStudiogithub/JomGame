@@ -5,6 +5,10 @@ import {
   getOrderById,
   getOrderByBillCode,
   listOrders,
+  getOrdersByIds,
+  getAdminPasswordHash,
+  saveAdminPasswordHash,
+  getOrCreateSessionSecret,
   KVNamespace,
   CloudflareEnv
 } from './store';
@@ -61,6 +65,10 @@ test('Cloudflare KV store saves, fetches by ID/BillCode, and lists orders', asyn
   const all = await listOrders(env);
   assert.equal(all.length, 1);
   assert.equal(all[0].orderId, 'JOM-CF-101');
+
+  const scoped = await getOrdersByIds(env, ['JOM-CF-101']);
+  assert.equal(scoped.some(o => o.orderId === 'JOM-CF-101'), true);
+  assert.equal(scoped.some(o => o.orderId === 'JOM-DEMO-2026'), true);
 });
 
 test('Cloudflare store seeds demo order when KV is empty', async () => {
@@ -73,3 +81,20 @@ test('Cloudflare store seeds demo order when KV is empty', async () => {
   assert.equal(orders[0].orderId, 'JOM-DEMO-2026');
   assert.equal(orders[0].status, 'PAID');
 });
+
+test('Cloudflare KV admin password hash locks after first claim and persists session secret', async () => {
+  const env: CloudflareEnv = {
+    ORDERS_KV: createMockKV()
+  };
+
+  assert.equal(await getAdminPasswordHash(env), null);
+  assert.equal(await saveAdminPasswordHash(env, 'pbkdf2_sha256$100000$aa$bb'), true);
+  assert.equal(await saveAdminPasswordHash(env, 'pbkdf2_sha256$100000$cc$dd'), false);
+  assert.equal(await getAdminPasswordHash(env), 'pbkdf2_sha256$100000$aa$bb');
+
+  const secret1 = await getOrCreateSessionSecret(env);
+  const secret2 = await getOrCreateSessionSecret(env);
+  assert.equal(secret1.length, 64);
+  assert.equal(secret1, secret2);
+});
+

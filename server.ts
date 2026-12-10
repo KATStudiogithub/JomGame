@@ -6,14 +6,30 @@ import { PWA_GAMES } from './src/data/games';
 import { Order, OrderStatus } from './src/types';
 import {
   ringgitToSen,
-  senToRinggit,
-  sanitizeBillName,
-  sanitizeBillDescription,
   formatMalaysianPhone,
   mapToyyibPayStatus,
   generateLicenseKey,
   buildToyyibPayFormData
 } from './src/utils/toyyibpay';
+import {
+  hashPassword,
+  verifyPassword,
+  verifyPlainPasswordConstantTime,
+  signAdminToken,
+  verifyAdminToken,
+  extractBearerToken
+} from './src/utils/adminAuth';
+import {
+  CloudflareEnv,
+  saveOrder,
+  getOrderById,
+  getOrderByBillCode,
+  listOrders,
+  getOrdersByIds,
+  getAdminPasswordHash,
+  saveAdminPasswordHash,
+  getOrCreateSessionSecret
+} from './src/cloudflare/store';
 
 dotenv.config();
 
@@ -27,49 +43,25 @@ const PORT = process.env.NODE_ENV === 'production'
   ? parseInt(process.env.PORT || '3000', 10)
   : 3000;
 
-// Middleware for parsing JSON and urlencoded payloads (ToyyibPay uses urlencoded for callbacks & createBill)
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// In-memory persistent order storage
-const ordersMap = new Map<string, Order>();
+function getServerEnv(): CloudflareEnv {
+  return {
+    TOYYIBPAY_SECRET_KEY: process.env.TOYYIBPAY_SECRET_KEY,
+    TOYYIBPAY_CATEGORY_CODE: process.env.TOYYIBPAY_CATEGORY_CODE,
+    TOYYIBPAY_SANDBOX: process.env.TOYYIBPAY_SANDBOX,
+    APP_URL: process.env.APP_URL,
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+    SESSION_SECRET: process.env.SESSION_SECRET
+  };
+}
 
-// Seed a demo order so users can test "Akses Game / Library" immediately
-const seedDemoOrder: Order = {
-  orderId: 'JOM-DEMO-2026',
-  customerName: 'Ahmad Faiz (Demo)',
-  customerEmail: 'faiz.demo@example.com',
-  customerPhone: '0123456789',
-  items: [
-    {
-      game: PWA_GAMES[0], // Cyber Runner
-      quantity: 1
-    }
-  ],
-  subtotal: 15.00,
-  discount: 0,
-  totalAmount: 15.00,
-  status: 'PAID',
-  billCode: 'DEV-DEMO-001',
-  paymentUrl: '#',
-  toyyibRefNo: 'TYB-REF-998811',
-  transactionTime: '2026-11-01 10:30:00',
-  createdAt: new Date().toISOString(),
-  licenseKeys: {
-    'cyber-runner-pwa': 'PWA-CYBE-DEMO-8821'
-  },
-  accessUrls: {
-    'cyber-runner-pwa': '/play/cyber-runner?license=PWA-CYBE-DEMO-8821'
-  }
-};
-ordersMap.set(seedDemoOrder.orderId, seedDemoOrder);
-
-// Helper to determine ToyyibPay configuration
-function getToyyibPayConfig() {
-  const isSandbox = process.env.TOYYIBPAY_SANDBOX !== 'false';
-  const secretKey = process.env.TOYYIBPAY_SECRET_KEY || '';
-  const categoryCode = process.env.TOYYIBPAY_CATEGORY_CODE || '';
-  const appUrl = (process.env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+function getToyyibPayConfig(env: CloudflareEnv) {
+  const isSandbox = env.TOYYIBPAY_SANDBOX !== 'false';
+  const secretKey = env.TOYYIBPAY_SECRET_KEY || '';
+  const categoryCode = env.TOYYIBPAY_CATEGORY_CODE || '';
+  const appUrl = (env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
   const isConfigured = Boolean(
     secretKey &&
     secretKey !== 'your_toyyibpay_user_secret_key' &&
@@ -92,57 +84,217 @@ function getToyyibPayConfig() {
   };
 }
 
+async function authenticateAdminExpress(req: express.Request, env: CloudflareEnv): Promise<boolean> {
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) return false;
+  const secret = await getOrCreateSessionSecret(env);
+  const result = await verifyAdminToken(token, secret);
+  return result.valid;
+}
+
 // -------------------------------------------------------------
 // API Endpoints
 // -------------------------------------------------------------
 
-// Health check endpoint (vital for Google Cloud Run container readiness)
-app.get('/api/health', (req, res) => {
+// Health check endpoint
+app.get('/api/health', (_req, res) => {
   res.json({
     status: 'healthy',
-    timestamp: new Date().toISOString(),
-    service: 'JomGame PWA Storefront & ToyyibPay Gateway',
-    cloudRun: Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB)
+    timestamp: new Date().toISOString()
   });
 });
 
-// Configuration info for frontend status badges & Cloud Run deployment modal
-app.get('/api/config', (req, res) => {
-  const config = getToyyibPayConfig();
+// Public minimal checkout mode flags (no admin/deployment diagnostics exposed)
+app.get('/api/config', (_req, res) => {
+  const config = getToyyibPayConfig(getServerEnv());
   res.json({
     isSandbox: config.isSandbox,
-    isConfigured: config.isConfigured,
-    appUrl: config.appUrl,
-    baseUrl: config.baseUrl,
-    hasSecretKey: Boolean(config.secretKey && config.secretKey !== 'your_toyyibpay_user_secret_key'),
-    hasCategoryCode: Boolean(config.categoryCode && config.categoryCode !== 'your_toyyibpay_category_code')
+    isConfigured: config.isConfigured
+  });
+});
+
+// Admin auth status
+app.get('/api/admin/status', async (_req, res) => {
+  const env = getServerEnv();
+  const envPassword = (env.ADMIN_PASSWORD || '').trim();
+  const storedHash = await getAdminPasswordHash(env);
+  const authSource = envPassword ? 'env' : storedHash ? 'stored' : 'unclaimed';
+
+  res.json({
+    configured: Boolean(envPassword || storedHash),
+    setupRequired: !envPassword && !storedHash,
+    authSource
+  });
+});
+
+// One-time first-run admin setup
+app.post('/api/admin/setup', async (req, res) => {
+  const env = getServerEnv();
+  const envPassword = (env.ADMIN_PASSWORD || '').trim();
+  const existingHash = await getAdminPasswordHash(env);
+
+  if (envPassword || existingHash) {
+    return res.status(403).json({
+      error: 'Akaun admin telah dikonfigurasi. Sila log masuk menggunakan kata laluan anda.'
+    });
+  }
+
+  const password = String(req.body?.password || '');
+  const confirmPassword =
+    req.body?.confirmPassword !== undefined ? String(req.body.confirmPassword) : password;
+
+  if (password.length < 8) {
+    return res.status(400).json({
+      error: 'Kata laluan admin mestilah sekurang-kurangnya 8 aksara.'
+    });
+  }
+
+  if (password !== confirmPassword) {
+    return res.status(400).json({
+      error: 'Pengesahan kata laluan tidak sepadan.'
+    });
+  }
+
+  const passwordHash = await hashPassword(password);
+  const saved = await saveAdminPasswordHash(env, passwordHash);
+  if (!saved) {
+    return res.status(409).json({
+      error: 'Akaun admin telah pun didaftarkan oleh sesi lain.'
+    });
+  }
+
+  const secret = await getOrCreateSessionSecret(env);
+  const session = await signAdminToken(secret);
+
+  return res.json({
+    success: true,
+    token: session.token,
+    expiresAt: session.expiresAt,
+    message: 'Kata laluan admin berjaya didaftarkan.'
+  });
+});
+
+// Admin login
+app.post('/api/admin/login', async (req, res) => {
+  const env = getServerEnv();
+  const envPassword = (env.ADMIN_PASSWORD || '').trim();
+  const storedHash = await getAdminPasswordHash(env);
+
+  if (!envPassword && !storedHash) {
+    return res.status(409).json({
+      error: 'Kata laluan admin belum ditetapkan. Sila lengkapkan tetapan awal terlebih dahulu.',
+      setupRequired: true
+    });
+  }
+
+  const password = String(req.body?.password || '');
+  let verified = false;
+
+  if (envPassword) {
+    verified = await verifyPlainPasswordConstantTime(password, envPassword);
+  } else if (storedHash) {
+    verified = await verifyPassword(password, storedHash);
+  }
+
+  if (!verified) {
+    return res.status(401).json({ error: 'Kata laluan admin tidak sah.' });
+  }
+
+  const secret = await getOrCreateSessionSecret(env);
+  const session = await signAdminToken(secret);
+
+  return res.json({
+    success: true,
+    token: session.token,
+    expiresAt: session.expiresAt
+  });
+});
+
+// Admin session verification
+app.get('/api/admin/session', async (req, res) => {
+  const env = getServerEnv();
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) {
+    return res.status(401).json({ authenticated: false });
+  }
+  const secret = await getOrCreateSessionSecret(env);
+  const result = await verifyAdminToken(token, secret);
+  if (!result.valid) {
+    return res.status(401).json({ authenticated: false });
+  }
+  return res.json({ authenticated: true, expiresAt: result.expiresAt });
+});
+
+// Protected admin dashboard data
+app.get('/api/admin/dashboard', async (req, res) => {
+  const env = getServerEnv();
+  const isAuthed = await authenticateAdminExpress(req, env);
+  if (!isAuthed) {
+    return res.status(401).json({ error: 'Akses admin diperlukan.' });
+  }
+
+  const config = getToyyibPayConfig(env);
+  const orders = await listOrders(env);
+  const envPassword = (env.ADMIN_PASSWORD || '').trim();
+  const storedHash = await getAdminPasswordHash(env);
+
+  const paidOrders = orders.filter(o => o.status === 'PAID');
+  const pendingOrders = orders.filter(o => o.status === 'PENDING');
+  const failedOrders = orders.filter(o => o.status === 'FAILED');
+  const totalRevenue = paidOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+
+  return res.json({
+    config: {
+      isSandbox: config.isSandbox,
+      isConfigured: config.isConfigured,
+      appUrl: config.appUrl,
+      baseUrl: config.baseUrl,
+      hasSecretKey: Boolean(config.secretKey && config.secretKey !== 'your_toyyibpay_user_secret_key'),
+      hasCategoryCode: Boolean(config.categoryCode && config.categoryCode !== 'your_toyyibpay_category_code'),
+      platform: process.env.K_SERVICE || process.env.CLOUD_RUN_JOB ? 'cloud-run' : 'node-express',
+      kvBound: false,
+      authSource: envPassword ? 'env' : storedHash ? 'stored' : 'unclaimed'
+    },
+    summary: {
+      totalOrders: orders.length,
+      paidOrders: paidOrders.length,
+      pendingOrders: pendingOrders.length,
+      failedOrders: failedOrders.length,
+      totalRevenue
+    },
+    orders
   });
 });
 
 // Game catalog API
-app.get('/api/games', (req, res) => {
+app.get('/api/games', (_req, res) => {
   res.json(PWA_GAMES);
 });
 
-// Retrieve order details
-app.get('/api/orders/:orderId', (req, res) => {
-  const { orderId } = req.params;
-  const order = ordersMap.get(orderId);
+// Scoped customer orders (only customer's own session IDs + public demo order)
+app.get('/api/orders', async (req, res) => {
+  const env = getServerEnv();
+  const idsParam = typeof req.query.ids === 'string' ? req.query.ids : '';
+  const requestedIds = idsParam
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  const list = await getOrdersByIds(env, requestedIds);
+  res.json(list);
+});
+
+// Retrieve single order details (e.g. return redirect by orderId)
+app.get('/api/orders/:orderId', async (req, res) => {
+  const env = getServerEnv();
+  const order = await getOrderById(env, req.params.orderId);
   if (!order) {
     return res.status(404).json({ error: 'Order tidak dijumpai' });
   }
   res.json(order);
 });
 
-// List all orders for the current session/history
-app.get('/api/orders', (req, res) => {
-  const list = Array.from(ordersMap.values()).reverse();
-  res.json(list);
-});
-
 /**
  * POST /api/toyyibpay/create-bill
- * Creates a bill on ToyyibPay and sets up order tracking.
  */
 app.post('/api/toyyibpay/create-bill', async (req, res) => {
   try {
@@ -166,11 +318,11 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
       return res.status(400).json({ error: 'Sila lengkapkan nama, emel, dan nombor telefon.' });
     }
 
-    const config = getToyyibPayConfig();
+    const env = getServerEnv();
+    const config = getToyyibPayConfig(env);
     const orderId = `JOM-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
     const billAmountInCents = ringgitToSen(totalAmount);
 
-    // Initialise order state
     const newOrder: Order = {
       orderId,
       customerName,
@@ -187,12 +339,11 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
       accessUrls: {}
     };
 
-    ordersMap.set(orderId, newOrder);
+    await saveOrder(env, newOrder);
 
     const billReturnUrl = `${config.appUrl}/?order_id=${orderId}&view=order-status`;
     const billCallbackUrl = `${config.appUrl}/api/toyyibpay/callback`;
 
-    // Check if real ToyyibPay credentials are provided
     if (config.isConfigured && !forceSimulator) {
       const payload = {
         userSecretKey: config.secretKey,
@@ -209,13 +360,11 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
         billEmail: customerEmail,
         billPhone: formatMalaysianPhone(customerPhone),
         billSplitPayment: 0,
-        billPaymentChannel: '0', // 0 = FPX and Card, 1 = FPX Only, 2 = Card Only
+        billPaymentChannel: '0',
         billContentEmail: 'Terima kasih atas pembelian Game PWA daripada JomGame Malaysia! Akses segera di dalam portal anda.'
       };
 
       const formData = buildToyyibPayFormData(payload);
-
-      console.log(`[ToyyibPay] Creating bill at ${config.apiUrl}createBill for order ${orderId} (${billAmountInCents} sen)...`);
 
       const response = await fetch(`${config.apiUrl}createBill`, {
         method: 'POST',
@@ -226,16 +375,15 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
       });
 
       const rawText = await response.text();
-      console.log(`[ToyyibPay Response]`, rawText);
-
       let parsedError = 'Gagal mencipta bil daripada pelayan ToyyibPay.';
       try {
         const json = JSON.parse(rawText);
         if (Array.isArray(json) && json[0]?.BillCode) {
-          const billCode = json[0].BillCode;
+          const billCode = String(json[0].BillCode);
           const paymentUrl = `${config.baseUrl}/${billCode}`;
           newOrder.billCode = billCode;
           newOrder.paymentUrl = paymentUrl;
+          await saveOrder(env, newOrder);
 
           return res.json({
             success: true,
@@ -261,11 +409,11 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
       return res.status(502).json({ error: parsedError });
     }
 
-    // Fallback: Sandbox Simulator mode (Runs when no real ToyyibPay keys yet or forced for easy preview)
     const simulatedBillCode = `SIM-${Date.now().toString(36).toUpperCase()}`;
     const simulatedPaymentUrl = `${config.appUrl}/?order_id=${orderId}&bill_code=${simulatedBillCode}&view=simulator`;
     newOrder.billCode = simulatedBillCode;
     newOrder.paymentUrl = simulatedPaymentUrl;
+    await saveOrder(env, newOrder);
 
     return res.json({
       success: true,
@@ -276,9 +424,7 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
       isSandbox: true,
       message: 'Bil ToyyibPay Simulator sedia untuk diuji tanpa memerlukan akaun pedagang sebenar.'
     });
-
   } catch (error) {
-    console.error('[ToyyibPay Error]', error);
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Ralat semasa menjana bil bayaran ToyyibPay'
     });
@@ -287,78 +433,80 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
 
 /**
  * POST /api/toyyibpay/callback
- * Official ToyyibPay Webhook Callback endpoint.
- * ToyyibPay sends HTTP POST data when payment completes.
  */
-app.post('/api/toyyibpay/callback', (req, res) => {
+app.post('/api/toyyibpay/callback', async (req, res) => {
+  const env = getServerEnv();
   const data = req.body;
-  console.log('[ToyyibPay Webhook Callback Received]', data);
+  const orderId = String(data.order_id || data.billExternalReferenceNo || '');
+  const billCode = String(data.billcode || data.billCode || '');
+  const refNo = String(data.refno || data.refNo || `TYB-${Date.now()}`);
+  const status = String(data.status || '2');
 
-  const orderId = data.order_id || data.billExternalReferenceNo;
-  const billCode = data.billcode || data.billCode;
-  const refNo = data.refno || data.refNo || `TYB-${Date.now()}`;
-  const status = data.status; // 1 = success, 2 = pending, 3 = fail
-
-  // Match order by orderId or billCode
-  let order: Order | undefined;
-  if (orderId && ordersMap.has(orderId)) {
-    order = ordersMap.get(orderId);
-  } else if (billCode) {
-    order = Array.from(ordersMap.values()).find(o => o.billCode === billCode);
+  let order: Order | null = null;
+  if (orderId) {
+    order = await getOrderById(env, orderId);
+  }
+  if (!order && billCode) {
+    order = await getOrderByBillCode(env, billCode);
   }
 
   if (order) {
     const orderStatus: OrderStatus = mapToyyibPayStatus(status);
     order.status = orderStatus;
     order.toyyibRefNo = refNo;
-    order.transactionTime = data.transaction_time || new Date().toISOString();
+    order.transactionTime = String(data.transaction_time || new Date().toISOString());
 
-    // If payment is successful, generate license keys & game access URLs
     if (orderStatus === 'PAID') {
       order.items.forEach(item => {
         const gameId = item.game.id;
-        if (!order.licenseKeys[gameId]) {
-          const key = generateLicenseKey(item.game.slug, order.orderId);
-          order.licenseKeys[gameId] = key;
-          order.accessUrls[gameId] = `/play/${item.game.slug}?license=${key}`;
+        if (!order!.licenseKeys[gameId]) {
+          const key = generateLicenseKey(item.game.slug, order!.orderId);
+          order!.licenseKeys[gameId] = key;
+          order!.accessUrls[gameId] = `/play/${item.game.slug}?license=${key}`;
         }
       });
-      console.log(`[ToyyibPay] Order ${order.orderId} successfully marked as PAID! Generated ${Object.keys(order.licenseKeys).length} license keys.`);
-    } else {
-      console.log(`[ToyyibPay] Order ${order.orderId} status updated to ${orderStatus}`);
     }
-  } else {
-    console.warn(`[ToyyibPay Webhook] Order not found for orderId: ${orderId}, billCode: ${billCode}`);
+
+    await saveOrder(env, order);
   }
 
-  // ToyyibPay requires an HTTP 200 response (commonly text "OK")
   res.status(200).send('OK');
 });
 
-// Also support GET callback for user redirects / return URLs
 app.get('/api/toyyibpay/callback', (req, res) => {
-  console.log('[ToyyibPay GET Return Callback]', req.query);
-  const statusId = req.query.status_id || req.query.status;
-  const billcode = req.query.billcode;
-  const orderId = req.query.order_id;
+  const statusId = String(req.query.status_id || req.query.status || '');
+  const billcode = String(req.query.billcode || '');
+  const orderId = String(req.query.order_id || '');
 
-  const targetUrl = `/?billcode=${billcode || ''}&order_id=${orderId || ''}&status=${statusId || ''}&view=order-status`;
+  const targetUrl = `/?billcode=${encodeURIComponent(billcode)}&order_id=${encodeURIComponent(orderId)}&status=${encodeURIComponent(statusId)}&view=order-status`;
   res.redirect(targetUrl);
 });
 
 /**
  * POST /api/toyyibpay/simulate-callback
- * Diagnostic & Developer tool to simulate instant ToyyibPay FPX payment response
  */
-app.post('/api/toyyibpay/simulate-callback', (req, res) => {
+app.post('/api/toyyibpay/simulate-callback', async (req, res) => {
+  const env = getServerEnv();
+  const config = getToyyibPayConfig(env);
+
+  if (config.isConfigured && !config.isSandbox) {
+    const isAuthed = await authenticateAdminExpress(req, env);
+    if (!isAuthed) {
+      return res.status(403).json({
+        error: 'Simulasi manual tidak dibenarkan dalam mod Live FPX tanpa pengesahan Admin.'
+      });
+    }
+  }
+
   const { orderId, status = '1', bank = 'Maybank2u', refNo } = req.body;
-  const order = ordersMap.get(orderId);
+  const order = await getOrderById(env, String(orderId || ''));
 
   if (!order) {
     return res.status(404).json({ error: 'Order tidak dijumpai' });
   }
 
-  const generatedRef = refNo || `FPX-${bank.toUpperCase()}-${Math.floor(100000 + Math.random() * 900000)}`;
+  const generatedRef =
+    refNo || `FPX-${String(bank).toUpperCase().replace(/[^A-Z0-9]/g, '')}-${Math.floor(100000 + Math.random() * 900000)}`;
   const orderStatus = mapToyyibPayStatus(status);
 
   order.status = orderStatus;
@@ -375,6 +523,8 @@ app.post('/api/toyyibpay/simulate-callback', (req, res) => {
       }
     });
   }
+
+  await saveOrder(env, order);
 
   res.json({
     success: true,

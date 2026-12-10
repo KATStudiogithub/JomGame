@@ -45,6 +45,7 @@ COPY server.ts ./
 COPY src/data ./src/data
 COPY src/types.ts ./src/types.ts
 COPY src/utils ./src/utils
+COPY src/cloudflare ./src/cloudflare
 COPY tsconfig.json ./
 
 # Cipta pengguna bukan-root (non-root user) untuk keselamatan container
