@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Volume2, VolumeX, Maximize, RotateCcw, ShieldCheck, Wifi, Award, ArrowLeft, ExternalLink } from 'lucide-react';
+import { X, Volume2, VolumeX, Maximize, RotateCcw, ShieldCheck, Wifi, Award, ArrowLeft, ExternalLink, Timer, Lock } from 'lucide-react';
 import { Game } from '../types';
 import { playSound } from '../utils/audio';
 import { sanitizeExternalHttpUrl } from '../utils/catalog';
@@ -8,13 +8,25 @@ interface FullGamePlayerModalProps {
   game: Game | null;
   licenseKey: string;
   orderId?: string;
+  playSrc?: string | null;
+  expiresAt?: string | null;
   onClose: () => void;
+}
+
+function formatRemainingShort(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
 export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
   game,
   licenseKey,
   orderId,
+  playSrc,
+  expiresAt,
   onClose
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -23,12 +35,45 @@ export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
   const [highScore, setHighScore] = useState(0);
   const [isGameOver, setIsGameOver] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(() => {
+    if (!expiresAt) return null;
+    const ms = Date.parse(expiresAt);
+    return Number.isNaN(ms) ? null : Math.max(0, Math.floor((ms - Date.now()) / 1000));
+  });
+  const [isExpiredLock, setIsExpiredLock] = useState<boolean>(() => {
+    if (!expiresAt) return false;
+    const ms = Date.parse(expiresAt);
+    return !Number.isNaN(ms) && Date.now() >= ms;
+  });
 
-  const safeExternalUrl = sanitizeExternalHttpUrl(game?.gameUrl);
-  const hostedGameSrc = game?.hasHostedHtml
-    ? `/api/hosted-games/${encodeURIComponent(game.id)}?orderId=${encodeURIComponent(orderId || '')}&license=${encodeURIComponent(licenseKey)}`
-    : null;
-  const usesIframePlayer = Boolean(hostedGameSrc || safeExternalUrl);
+  useEffect(() => {
+    if (!expiresAt) {
+      setRemainingSeconds(null);
+      setIsExpiredLock(false);
+      return;
+    }
+    const expiresMs = Date.parse(expiresAt);
+    if (Number.isNaN(expiresMs)) return;
+
+    const updateTimer = () => {
+      const secs = Math.max(0, Math.floor((expiresMs - Date.now()) / 1000));
+      setRemainingSeconds(secs);
+      setIsExpiredLock(secs <= 0);
+    };
+    updateTimer();
+    const timer = window.setInterval(updateTimer, 1000);
+    return () => window.clearInterval(timer);
+  }, [expiresAt]);
+
+  const resolvedPlayExternalUrl =
+    playSrc && playSrc.startsWith('http') ? sanitizeExternalHttpUrl(playSrc) : sanitizeExternalHttpUrl(game?.gameUrl);
+  const hostedGameSrc =
+    playSrc && playSrc.startsWith('/api/hosted-games/')
+      ? playSrc
+      : game?.hasHostedHtml
+      ? `/api/hosted-games/${encodeURIComponent(game.id)}?orderId=${encodeURIComponent(orderId || '')}&license=${encodeURIComponent(licenseKey)}`
+      : null;
+  const usesIframePlayer = Boolean(hostedGameSrc || resolvedPlayExternalUrl);
 
   useEffect(() => {
     if (!game || usesIframePlayer) return;
@@ -315,9 +360,22 @@ export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
 
         {/* Right Tools */}
         <div className="flex items-center space-x-2">
-          {safeExternalUrl && (
+          {remainingSeconds !== null && (
+            <span
+              className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono font-bold tabular-nums border ${
+                isExpiredLock
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                  : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+              }`}
+            >
+              <Timer className="w-3 h-3" />
+              {isExpiredLock ? 'Tamat Tempoh' : formatRemainingShort(remainingSeconds)}
+            </span>
+          )}
+
+          {resolvedPlayExternalUrl && !isExpiredLock && (
             <a
-              href={safeExternalUrl}
+              href={resolvedPlayExternalUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
@@ -360,19 +418,36 @@ export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
         </div>
       </div>
 
-      {/* Main Viewport: Hosted HTML5 / External PWA URL / Built-in Canvas */}
+      {/* Main Viewport: Expiry Lock / Hosted HTML5 / External PWA URL / Built-in Canvas */}
       <div className="relative flex-1 bg-slate-950 flex items-center justify-center overflow-hidden">
-        {hostedGameSrc ? (
+        {isExpiredLock ? (
+          <div className="max-w-md mx-auto p-8 text-center space-y-4 bg-slate-900 border border-rose-500/30 rounded-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h4 className="text-lg font-extrabold text-white">Tempoh Akses Tamat</h4>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Pautan permainan khas anda telah mencapai had tempoh yang ditetapkan oleh pentadbir dan telah dikunci secara automatik.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
+            >
+              Tutup Pemain
+            </button>
+          </div>
+        ) : hostedGameSrc ? (
           <iframe
             title={game.title}
             src={hostedGameSrc}
             sandbox="allow-scripts allow-pointer-lock allow-forms"
             className="w-full h-full border-0 bg-black"
           />
-        ) : safeExternalUrl ? (
+        ) : resolvedPlayExternalUrl ? (
           <iframe
             title={game.title}
-            src={safeExternalUrl}
+            src={resolvedPlayExternalUrl}
             sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups"
             className="w-full h-full border-0 bg-black"
           />
@@ -410,7 +485,7 @@ export const FullGamePlayerModal: React.FC<FullGamePlayerModalProps> = ({
 
       {/* Footer controls tip */}
       <div className="bg-slate-900 border-t border-slate-800 px-4 py-2 text-center text-[11px] text-slate-400">
-        {safeExternalUrl
+        {resolvedPlayExternalUrl
           ? 'Jika game meminta pemasangan ke Skrin Utama atau tidak dipaparkan di dalam bingkai, klik "Buka Tab Penuh / Pasang PWA".'
           : hostedGameSrc
           ? 'Permainan HTML5 berlesen dimuatkan terus daripada storan selamat JomGame.'

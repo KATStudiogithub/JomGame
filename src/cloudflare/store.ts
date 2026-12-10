@@ -1,5 +1,10 @@
 import { PWA_GAMES } from '../data/games';
-import { Game, Order } from '../types';
+import { Game, Order, OrderEmailLog, StoreAccessSettings } from '../types';
+import {
+  DEFAULT_ACCESS_DURATION_MINUTES,
+  isOrderAccessExpired,
+  normalizeAccessDurationMinutes
+} from '../utils/accessControl';
 
 export interface KVNamespace {
   get(key: string, type?: 'text'): Promise<string | null>;
@@ -16,6 +21,11 @@ export interface CloudflareEnv {
   APP_URL?: string;
   ADMIN_PASSWORD?: string;
   SESSION_SECRET?: string;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  EMAIL_WEBHOOK_URL?: string;
+  EMAIL_WEBHOOK_SECRET?: string;
+  ACCESS_EXPIRY_MINUTES?: string;
 }
 
 const ORDERS_INDEX_KEY = 'orders:index';
@@ -23,12 +33,16 @@ const ADMIN_PASSWORD_HASH_KEY = 'admin:password_hash';
 const ADMIN_SESSION_SECRET_KEY = 'admin:session_secret';
 const CATALOG_GAMES_KEY = 'catalog:games';
 const CATALOG_HOSTED_PREFIX = 'catalog:hosted:';
+const ACCESS_SETTINGS_KEY = 'settings:access_policy';
+const ORDER_EMAIL_PREFIX = 'order:email:';
 
 const memoryFallbackOrders = new Map<string, Order>();
 let memoryCatalogGames: Game[] | null = null;
 const memoryHostedHtmlGames = new Map<string, string>();
 let memoryAdminPasswordHash: string | null = null;
 let memorySessionSecret: string | null = null;
+let memoryAccessSettings: StoreAccessSettings | null = null;
+const memoryOrderEmailLogs = new Map<string, OrderEmailLog>();
 
 function generateRandomHex(byteLength = 32): string {
   const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
@@ -288,16 +302,101 @@ export async function getHostedGameHtml(env: CloudflareEnv, gameId: string): Pro
   return (await env.ORDERS_KV.get(`${CATALOG_HOSTED_PREFIX}${gameId}`, 'text')) || null;
 }
 
+export async function verifyPaidOrderAccess(
+  env: CloudflareEnv,
+  orderId: string,
+  gameId: string,
+  licenseKey: string,
+  nowMs = Date.now()
+): Promise<{ valid: boolean; reason?: 'INVALID' | 'EXPIRED'; order?: Order }> {
+  if (!orderId || !gameId || !licenseKey) {
+    return { valid: false, reason: 'INVALID' };
+  }
+  const order = await getOrderById(env, orderId);
+  if (!order || order.status !== 'PAID' || order.licenseKeys[gameId] !== licenseKey) {
+    return { valid: false, reason: 'INVALID' };
+  }
+  if (isOrderAccessExpired(order, nowMs)) {
+    return { valid: false, reason: 'EXPIRED', order };
+  }
+  return { valid: true, order };
+}
+
 export async function verifyPaidOrderLicense(
   env: CloudflareEnv,
   orderId: string,
   gameId: string,
   licenseKey: string
 ): Promise<boolean> {
-  if (!orderId || !gameId || !licenseKey) return false;
-  const order = await getOrderById(env, orderId);
-  if (!order || order.status !== 'PAID') return false;
-  return order.licenseKeys[gameId] === licenseKey;
+  const result = await verifyPaidOrderAccess(env, orderId, gameId, licenseKey);
+  return result.valid;
+}
+
+export async function getStoreAccessSettings(env: CloudflareEnv): Promise<StoreAccessSettings> {
+  const envDefault = normalizeAccessDurationMinutes(env.ACCESS_EXPIRY_MINUTES) ?? DEFAULT_ACCESS_DURATION_MINUTES;
+
+  if (!env.ORDERS_KV) {
+    if (memoryAccessSettings) {
+      return memoryAccessSettings;
+    }
+    return {
+      accessDurationMinutes: envDefault,
+      updatedAt: new Date(0).toISOString()
+    };
+  }
+
+  const stored = await env.ORDERS_KV.get<StoreAccessSettings>(ACCESS_SETTINGS_KEY, 'json');
+  const validMinutes = normalizeAccessDurationMinutes(stored?.accessDurationMinutes);
+  if (stored && validMinutes !== null) {
+    return {
+      accessDurationMinutes: validMinutes,
+      updatedAt: stored.updatedAt || new Date().toISOString()
+    };
+  }
+
+  return {
+    accessDurationMinutes: envDefault,
+    updatedAt: new Date(0).toISOString()
+  };
+}
+
+export async function saveStoreAccessSettings(
+  env: CloudflareEnv,
+  accessDurationMinutes: number
+): Promise<StoreAccessSettings> {
+  const normalized = normalizeAccessDurationMinutes(accessDurationMinutes);
+  if (normalized === null) {
+    throw new Error('Tempoh akses mestilah antara 1 minit hingga 365 hari.');
+  }
+
+  const settings: StoreAccessSettings = {
+    accessDurationMinutes: normalized,
+    updatedAt: new Date().toISOString()
+  };
+
+  if (!env.ORDERS_KV) {
+    memoryAccessSettings = settings;
+    return settings;
+  }
+
+  await env.ORDERS_KV.put(ACCESS_SETTINGS_KEY, JSON.stringify(settings));
+  return settings;
+}
+
+export async function saveOrderEmailLog(env: CloudflareEnv, log: OrderEmailLog): Promise<void> {
+  if (!env.ORDERS_KV) {
+    memoryOrderEmailLogs.set(log.orderId, log);
+    return;
+  }
+  await env.ORDERS_KV.put(`${ORDER_EMAIL_PREFIX}${log.orderId}`, JSON.stringify(log));
+}
+
+export async function getOrderEmailLog(env: CloudflareEnv, orderId: string): Promise<OrderEmailLog | null> {
+  if (!orderId) return null;
+  if (!env.ORDERS_KV) {
+    return memoryOrderEmailLogs.get(orderId) || null;
+  }
+  return (await env.ORDERS_KV.get<OrderEmailLog>(`${ORDER_EMAIL_PREFIX}${orderId}`, 'json')) || null;
 }
 
 export function resetMemoryAdminForTest(): void {
@@ -305,6 +404,6 @@ export function resetMemoryAdminForTest(): void {
   memorySessionSecret = null;
   memoryCatalogGames = null;
   memoryHostedHtmlGames.clear();
+  memoryAccessSettings = null;
+  memoryOrderEmailLogs.clear();
 }
-
-

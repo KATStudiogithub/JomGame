@@ -11,6 +11,7 @@ import { ToyyibPaySimulatorModal } from './components/ToyyibPaySimulatorModal';
 import { OrderLibraryView } from './components/OrderLibraryView';
 import { AdminLoginView } from './components/AdminLoginView';
 import { AdminDashboardView } from './components/AdminDashboardView';
+import { ExclusiveAccessView } from './components/ExclusiveAccessView';
 import { PWA_GAMES } from './data/games';
 import { Game, CartItem, Order } from './types';
 import { Search, SlidersHorizontal, Check, Lock } from 'lucide-react';
@@ -63,10 +64,17 @@ export default function App() {
   const [isCheckingAdminSession, setIsCheckingAdminSession] = useState(true);
   const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(null);
 
-  // Modals state
+  // Modals & exclusive access link state
   const [detailsGame, setDetailsGame] = useState<Game | null>(null);
   const [demoGame, setDemoGame] = useState<Game | null>(null);
-  const [playingGame, setPlayingGame] = useState<{ game: Game; licenseKey: string; orderId?: string } | null>(null);
+  const [accessTokenParam, setAccessTokenParam] = useState<string | null>(null);
+  const [playingGame, setPlayingGame] = useState<{
+    game: Game;
+    licenseKey: string;
+    orderId?: string;
+    playSrc?: string | null;
+    expiresAt?: string | null;
+  } | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [checkoutCoupon, setCheckoutCoupon] = useState<string | undefined>();
@@ -148,6 +156,11 @@ export default function App() {
     const orderIdParam = params.get('order_id');
     const billCodeParam = params.get('bill_code') || params.get('billcode');
     const adminParam = params.get('admin');
+    const tokenParam = params.get('access_token');
+
+    if (tokenParam) {
+      setAccessTokenParam(tokenParam);
+    }
 
     if (adminParam === '1' || window.location.hash === '#admin') {
       setActiveTab('admin');
@@ -299,13 +312,31 @@ export default function App() {
         cartItems={cart}
         onOpenCart={() => setIsCartOpen(true)}
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={tab => {
+          if (accessTokenParam) {
+            setAccessTokenParam(null);
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+          setActiveTab(tab);
+        }}
         isAdminAuthenticated={isAdminAuthenticated}
       />
 
       {/* View routing */}
       <main className="flex-1">
-        {activeTab === 'catalog' && (
+        {accessTokenParam ? (
+          <ExclusiveAccessView
+            accessToken={accessTokenParam}
+            onLaunchGame={launch => setPlayingGame(launch)}
+            onBackToStore={() => {
+              setAccessTokenParam(null);
+              window.history.replaceState(null, '', window.location.pathname);
+              setActiveTab('catalog');
+            }}
+          />
+        ) : (
+          <>
+            {activeTab === 'catalog' && (
           <div>
             <HeroSection
               onExploreClick={() => {
@@ -400,7 +431,32 @@ export default function App() {
         {activeTab === 'library' && (
           <OrderLibraryView
             orders={orders}
-            onPlayGame={(game, key, orderId) => setPlayingGame({ game, licenseKey: key, orderId })}
+            onPlayGame={async (game, key, orderId) => {
+              if (!orderId) {
+                setPlayingGame({ game, licenseKey: key });
+                return;
+              }
+              try {
+                const res = await fetch(
+                  `/api/access-pass?orderId=${encodeURIComponent(orderId)}&gameId=${encodeURIComponent(game.id)}&license=${encodeURIComponent(key)}`
+                );
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok || !body.valid) {
+                  showToast(body.error || 'Tempoh akses permainan ini telah tamat.');
+                  loadOrders();
+                  return;
+                }
+                setPlayingGame({
+                  game: body.game || game,
+                  licenseKey: key,
+                  orderId,
+                  playSrc: body.playSrc ?? null,
+                  expiresAt: body.expiresAt ?? null
+                });
+              } catch {
+                showToast('Gagal mengesahkan akses permainan dengan pelayan.');
+              }
+            }}
             onOpenSimulator={handleOpenSimulator}
             onRefreshOrders={() => loadOrders()}
             allowSimulator={allowCustomerSimulator}
@@ -428,6 +484,8 @@ export default function App() {
               sessionExpiredMessage={adminSessionNotice}
             />
           )
+        )}
+          </>
         )}
       </main>
 
@@ -532,6 +590,8 @@ export default function App() {
           game={playingGame.game}
           licenseKey={playingGame.licenseKey}
           orderId={playingGame.orderId}
+          playSrc={playingGame.playSrc}
+          expiresAt={playingGame.expiresAt}
           onClose={() => setPlayingGame(null)}
         />
       )}

@@ -11,12 +11,14 @@ import {
   Smartphone,
   Laptop,
   Search,
-  ExternalLink,
-  ShieldCheck,
-  Zap
+  Timer,
+  Lock,
+  Mail,
+  Link2
 } from 'lucide-react';
 import { Order, Game } from '../types';
 import { GameCoverImage } from './GameCoverImage';
+import { formatMalaysiaDateTime, isOrderAccessExpired } from '../utils/accessControl';
 
 interface OrderLibraryViewProps {
   orders: Order[];
@@ -92,6 +94,7 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
           filteredOrders.map(order => {
             const isPaid = order.status === 'PAID';
             const isPending = order.status === 'PENDING';
+            const accessExpired = Boolean(order.isAccessExpired || isOrderAccessExpired(order));
 
             return (
               <div
@@ -114,7 +117,21 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isPaid && order.accessExpiresAt && (
+                      <span
+                        className={`px-2.5 py-1 rounded-full border text-xs font-bold flex items-center gap-1.5 ${
+                          accessExpired
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        {accessExpired ? <Lock className="w-3.5 h-3.5" /> : <Timer className="w-3.5 h-3.5" />}
+                        {accessExpired
+                          ? 'Akses Tamat Tempoh'
+                          : `Sah hingga ${formatMalaysiaDateTime(order.accessExpiresAt)}`}
+                      </span>
+                    )}
                     {isPaid && (
                       <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-bold flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -147,10 +164,32 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
                   </div>
                 </div>
 
+                {/* Email & Expiry Notice Banner for Paid Orders */}
+                {isPaid && (order.emailStatus || order.accessExpiresAt) && (
+                  <div className="px-5 sm:px-6 py-2.5 bg-slate-950/50 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                    <div className="flex items-center gap-2">
+                      <Mail className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <span>
+                        {order.emailStatus === 'SENT'
+                          ? `Pautan akses khas telah dihantar ke emel ${order.customerEmail}.`
+                          : 'Pautan akses khas telah dijana untuk pesanan ini.'}
+                      </span>
+                    </div>
+                    {order.accessExpiresAt && (
+                      <span className={accessExpired ? 'text-rose-400 font-semibold' : 'text-amber-300'}>
+                        {accessExpired
+                          ? 'Tempoh pautan khas telah berakhir.'
+                          : `Akses luput automatik: ${formatMalaysiaDateTime(order.accessExpiresAt)}`}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* Items & Licenses */}
                 <div className="p-5 sm:p-6 space-y-4">
                   {order.items.map(item => {
                     const licenseKey = order.licenseKeys[item.game.id];
+                    const exclusiveUrl = order.accessUrls?.[item.game.id];
 
                     return (
                       <div
@@ -177,13 +216,19 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
 
                         {/* License Key & Launch Action */}
                         <div className="flex flex-wrap items-center gap-2.5">
-                          {isPaid && licenseKey ? (
+                          {isPaid && accessExpired ? (
+                            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-semibold">
+                              <Lock className="w-3.5 h-3.5" />
+                              Akses Permainan Tamat Tempoh
+                            </div>
+                          ) : isPaid && licenseKey ? (
                             <>
                               {/* License Key Box */}
                               <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200">
                                 <span className="text-slate-500 text-[10px]">LESEN:</span>
                                 <strong>{licenseKey}</strong>
                                 <button
+                                  type="button"
                                   onClick={() => handleCopy(licenseKey)}
                                   aria-label="Salin Kunci Lesen"
                                   className="text-slate-400 hover:text-white transition ml-1"
@@ -196,10 +241,26 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
                                 </button>
                               </div>
 
+                              {exclusiveUrl && exclusiveUrl.includes('access_token=') && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy(exclusiveUrl)}
+                                  className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-indigo-300 text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+                                >
+                                  {copiedKey === exclusiveUrl ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  ) : (
+                                    <Link2 className="w-3.5 h-3.5" />
+                                  )}
+                                  Salin Pautan Khas
+                                </button>
+                              )}
+
                               {/* Play Button */}
                               <button
+                                type="button"
                                 onClick={() => onPlayGame(item.game, licenseKey, order.orderId)}
-                                className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition flex items-center gap-1.5"
+                                className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
                               >
                                 <Play className="w-3.5 h-3.5 fill-current" />
                                 Main Sekarang (PWA)
@@ -207,7 +268,7 @@ export const OrderLibraryView: React.FC<OrderLibraryViewProps> = ({
                             </>
                           ) : (
                             <span className="text-xs text-slate-400 italic">
-                              Kunci lesen PWA akan dipaparkan secara automatik sebaik bayaran disahkan oleh ToyyibPay.
+                              Kunci lesen &amp; pautan khas PWA akan dipaparkan serta dihantar ke emel sebaik bayaran disahkan oleh ToyyibPay.
                             </span>
                           )}
                         </div>

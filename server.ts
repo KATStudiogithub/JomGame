@@ -2,17 +2,21 @@ import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { PWA_GAMES } from './src/data/games';
 import { Order, OrderStatus } from './src/types';
 import {
   ringgitToSen,
   formatMalaysianPhone,
   mapToyyibPayStatus,
-  generateLicenseKey,
   buildToyyibPayFormData
 } from './src/utils/toyyibpay';
 import { calculateCartSummary } from './src/utils/cart';
 import { CatalogGameInput, validateAndNormalizeGameInput } from './src/utils/catalog';
+import {
+  normalizeAccessDurationMinutes,
+  sanitizeOrderForClient,
+  sanitizePublicGame
+} from './src/utils/accessControl';
+import { getConfiguredEmailProvider } from './src/utils/emailService';
 import {
   hashPassword,
   verifyPassword,
@@ -42,8 +46,12 @@ import {
   deleteCatalogGame,
   resetCatalogToDefaults,
   getHostedGameHtml,
-  verifyPaidOrderLicense
+  getStoreAccessSettings,
+  saveStoreAccessSettings,
+  getOrderEmailLog
 } from './src/cloudflare/store';
+import { fulfillPaidOrder } from './src/cloudflare/orderFulfillment';
+import { resolveGameAccessRequest } from './src/cloudflare/accessPass';
 
 dotenv.config();
 
@@ -68,15 +76,23 @@ function getServerEnv(): CloudflareEnv {
     TOYYIBPAY_SANDBOX: process.env.TOYYIBPAY_SANDBOX,
     APP_URL: process.env.APP_URL,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
-    SESSION_SECRET: process.env.SESSION_SECRET
+    SESSION_SECRET: process.env.SESSION_SECRET,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM,
+    EMAIL_WEBHOOK_URL: process.env.EMAIL_WEBHOOK_URL,
+    EMAIL_WEBHOOK_SECRET: process.env.EMAIL_WEBHOOK_SECRET,
+    ACCESS_EXPIRY_MINUTES: process.env.ACCESS_EXPIRY_MINUTES
   };
 }
 
-function getToyyibPayConfig(env: CloudflareEnv) {
+function getToyyibPayConfig(env: CloudflareEnv, req?: express.Request) {
   const isSandbox = env.TOYYIBPAY_SANDBOX !== 'false';
   const secretKey = env.TOYYIBPAY_SECRET_KEY || '';
   const categoryCode = env.TOYYIBPAY_CATEGORY_CODE || '';
-  const appUrl = (env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+  const inferredOrigin = req?.get('host')
+    ? `${req.protocol}://${req.get('host')}`
+    : `http://localhost:${PORT}`;
+  const appUrl = (env.APP_URL || inferredOrigin).replace(/\/$/, '');
   const isConfigured = Boolean(
     secretKey &&
     secretKey !== 'your_toyyibpay_user_secret_key' &&
@@ -349,10 +365,12 @@ app.get('/api/admin/dashboard', async (req, res) => {
     return res.status(401).json({ error: 'Akses admin diperlukan.' });
   }
 
-  const config = getToyyibPayConfig(env);
+  const config = getToyyibPayConfig(env, req);
   const orders = await listOrders(env);
   const envPassword = (env.ADMIN_PASSWORD || '').trim();
   const storedHash = await getAdminPasswordHash(env);
+  const accessSettings = await getStoreAccessSettings(env);
+  const emailConfig = getConfiguredEmailProvider(env);
 
   const paidOrders = orders.filter(o => o.status === 'PAID');
   const pendingOrders = orders.filter(o => o.status === 'PENDING');
@@ -369,8 +387,12 @@ app.get('/api/admin/dashboard', async (req, res) => {
       hasCategoryCode: Boolean(config.categoryCode && config.categoryCode !== 'your_toyyibpay_category_code'),
       platform: process.env.K_SERVICE || process.env.CLOUD_RUN_JOB ? 'cloud-run' : 'node-express',
       kvBound: false,
-      authSource: envPassword ? 'env' : storedHash ? 'stored' : 'unclaimed'
+      authSource: envPassword ? 'env' : storedHash ? 'stored' : 'unclaimed',
+      emailConfigured: emailConfig.configured,
+      emailProvider: emailConfig.provider,
+      emailFrom: emailConfig.emailFrom
     },
+    accessSettings,
     summary: {
       totalOrders: orders.length,
       paidOrders: paidOrders.length,
@@ -379,6 +401,80 @@ app.get('/api/admin/dashboard', async (req, res) => {
       totalRevenue
     },
     orders
+  });
+});
+
+// Admin expiring access duration settings
+app.put('/api/admin/access-settings', async (req, res) => {
+  const env = getServerEnv();
+  const auth = await authenticateAdminExpress(req, env);
+  if (!auth.authenticated) {
+    return res.status(401).json({ error: 'Akses admin diperlukan.' });
+  }
+  if (auth.viaCookie && !checkExpressCsrf(req)) {
+    return res.status(403).json({ error: 'Pengesahan keselamatan permintaan gagal.' });
+  }
+
+  const durationMinutes = normalizeAccessDurationMinutes(req.body?.accessDurationMinutes);
+  if (durationMinutes === null) {
+    return res.status(400).json({
+      error: 'Tempoh akses mestilah antara 1 minit hingga 365 hari (525,600 minit).'
+    });
+  }
+
+  const accessSettings = await saveStoreAccessSettings(env, durationMinutes);
+  return res.json({ success: true, accessSettings });
+});
+
+// Admin preview rendered/sent email log for an order
+app.get('/api/admin/orders/:orderId/email', async (req, res) => {
+  const env = getServerEnv();
+  const auth = await authenticateAdminExpress(req, env);
+  if (!auth.authenticated) {
+    return res.status(401).json({ error: 'Akses admin diperlukan.' });
+  }
+
+  const emailLog = await getOrderEmailLog(env, req.params.orderId);
+  if (!emailLog) {
+    return res.status(404).json({ error: 'Rekod emel untuk pesanan ini belum dijana.' });
+  }
+  return res.json({ emailLog });
+});
+
+// Admin resend expiring access link email (optionally resetting expiry timer)
+app.post('/api/admin/orders/:orderId/resend-email', async (req, res) => {
+  const env = getServerEnv();
+  const auth = await authenticateAdminExpress(req, env);
+  if (!auth.authenticated) {
+    return res.status(401).json({ error: 'Akses admin diperlukan.' });
+  }
+  if (auth.viaCookie && !checkExpressCsrf(req)) {
+    return res.status(403).json({ error: 'Pengesahan keselamatan permintaan gagal.' });
+  }
+
+  const order = await getOrderById(env, req.params.orderId);
+  if (!order) {
+    return res.status(404).json({ error: 'Pesanan tidak ditemui.' });
+  }
+  if (order.status !== 'PAID') {
+    return res.status(400).json({ error: 'Hanya pesanan yang telah dibayar boleh menghantar pautan khas.' });
+  }
+
+  const resetExpiry = Boolean(req.body?.resetExpiry);
+  const config = getToyyibPayConfig(env, req);
+
+  const fulfilled = await fulfillPaidOrder({
+    env,
+    order,
+    appUrl: config.appUrl,
+    forceResendEmail: true,
+    resetExpiry
+  });
+
+  return res.json({
+    success: true,
+    order: fulfilled.order,
+    emailLog: fulfilled.emailLog
   });
 });
 
@@ -466,20 +562,28 @@ app.delete('/api/admin/games/:id', async (req, res) => {
   return res.json({ success: true, games: deletedResult.games });
 });
 
-// Hosted HTML5 game endpoint (verified license or authenticated admin)
+// Hosted HTML5 game endpoint (verified non-expired license, access token, or authenticated admin)
 app.get('/api/hosted-games/:id', async (req, res) => {
   const env = getServerEnv();
   const gameId = req.params.id;
+  const accessToken = typeof req.query.access_token === 'string' ? req.query.access_token : '';
   const orderId = typeof req.query.orderId === 'string' ? req.query.orderId : '';
   const licenseKey = typeof req.query.license === 'string' ? req.query.license : '';
 
   const auth = await authenticateAdminExpress(req, env);
-  const licenseValid = auth.authenticated
-    ? true
-    : await verifyPaidOrderLicense(env, orderId, gameId, licenseKey);
-
-  if (!licenseValid) {
-    return res.status(403).json({ error: 'Kunci lesen sah diperlukan untuk mengakses permainan ini.' });
+  if (!auth.authenticated) {
+    const resolved = await resolveGameAccessRequest(env, {
+      token: accessToken,
+      orderId,
+      gameId,
+      licenseKey
+    });
+    if (!resolved.ok) {
+      return res.status(resolved.status).json({ error: resolved.error, expired: resolved.expired });
+    }
+    if (resolved.rawGame.id !== gameId) {
+      return res.status(403).json({ error: 'Pautan akses tidak sepadan dengan permainan ini.' });
+    }
   }
 
   const html = await getHostedGameHtml(env, gameId);
@@ -497,11 +601,49 @@ app.get('/api/hosted-games/:id', async (req, res) => {
   return res.send(html);
 });
 
-// Game catalog API (published games only)
+// Buyer expiring access-pass verification endpoint
+app.get('/api/access-pass', async (req, res) => {
+  const env = getServerEnv();
+  const token = typeof req.query.token === 'string' ? req.query.token : '';
+  const orderId = typeof req.query.orderId === 'string' ? req.query.orderId : '';
+  const gameId = typeof req.query.gameId === 'string' ? req.query.gameId : '';
+  const licenseKey = typeof req.query.license === 'string' ? req.query.license : '';
+
+  const resolved = await resolveGameAccessRequest(env, {
+    token,
+    orderId,
+    gameId,
+    licenseKey
+  });
+
+  if (!resolved.ok) {
+    return res.status(resolved.status).json({
+      valid: false,
+      expired: resolved.expired,
+      error: resolved.error,
+      expiresAt: resolved.expiresAt
+    });
+  }
+
+  return res.json({
+    valid: true,
+    orderId: resolved.order.orderId,
+    customerName: resolved.order.customerName,
+    customerEmail: resolved.order.customerEmail,
+    game: resolved.game,
+    licenseKey: resolved.licenseKey,
+    playSrc: resolved.playSrc,
+    expiresAt: resolved.expiresAt,
+    durationMinutes: resolved.durationMinutes,
+    remainingSeconds: resolved.remainingSeconds
+  });
+});
+
+// Game catalog API (published games only, raw paid gameUrl stripped)
 app.get('/api/games', async (_req, res) => {
   const env = getServerEnv();
   const catalog = await listCatalogGames(env);
-  res.json(catalog.filter(g => g.published !== false));
+  res.json(catalog.filter(g => g.published !== false).map(sanitizePublicGame));
 });
 
 // Scoped customer orders (only customer's own session IDs + public demo order)
@@ -513,7 +655,7 @@ app.get('/api/orders', async (req, res) => {
     .map(s => s.trim())
     .filter(Boolean);
   const list = await getOrdersByIds(env, requestedIds);
-  res.json(list);
+  res.json(list.map(o => sanitizeOrderForClient(o)));
 });
 
 // Retrieve single order details (e.g. return redirect by orderId)
@@ -523,7 +665,7 @@ app.get('/api/orders/:orderId', async (req, res) => {
   if (!order) {
     return res.status(404).json({ error: 'Order tidak dijumpai' });
   }
-  res.json(order);
+  res.json(sanitizeOrderForClient(order));
 });
 
 /**
@@ -577,7 +719,7 @@ app.post('/api/toyyibpay/create-bill', async (req, res) => {
     const discount = cartSummary.discountAmount;
     const totalAmount = cartSummary.total;
 
-    const config = getToyyibPayConfig(env);
+    const config = getToyyibPayConfig(env, req);
     const orderId = `JOM-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
     const billAmountInCents = ringgitToSen(totalAmount);
 
@@ -715,19 +857,11 @@ app.post('/api/toyyibpay/callback', async (req, res) => {
     order.transactionTime = String(data.transaction_time || new Date().toISOString());
 
     if (orderStatus === 'PAID') {
-      order.items.forEach(item => {
-        const gameId = item.game.id;
-        if (!order!.licenseKeys[gameId]) {
-          const key = generateLicenseKey(item.game.slug, order!.orderId);
-          order!.licenseKeys[gameId] = key;
-          order!.accessUrls[gameId] = item.game.hasHostedHtml
-            ? `/api/hosted-games/${encodeURIComponent(gameId)}?orderId=${encodeURIComponent(order!.orderId)}&license=${encodeURIComponent(key)}`
-            : item.game.gameUrl || `/play/${item.game.slug}?license=${key}`;
-        }
-      });
+      const config = getToyyibPayConfig(env, req);
+      await fulfillPaidOrder({ env, order, appUrl: config.appUrl });
+    } else {
+      await saveOrder(env, order);
     }
-
-    await saveOrder(env, order);
   }
 
   res.status(200).send('OK');
@@ -747,7 +881,7 @@ app.get('/api/toyyibpay/callback', (req, res) => {
  */
 app.post('/api/toyyibpay/simulate-callback', async (req, res) => {
   const env = getServerEnv();
-  const config = getToyyibPayConfig(env);
+  const config = getToyyibPayConfig(env, req);
 
   if (config.isConfigured && !config.isSandbox) {
     const auth = await authenticateAdminExpress(req, env);
@@ -777,15 +911,11 @@ app.post('/api/toyyibpay/simulate-callback', async (req, res) => {
   order.transactionTime = new Date().toLocaleString('ms-MY', { timeZone: 'Asia/Kuala_Lumpur' });
 
   if (orderStatus === 'PAID') {
-    order.items.forEach(item => {
-      const gameId = item.game.id;
-      if (!order.licenseKeys[gameId]) {
-        const key = generateLicenseKey(item.game.slug, order.orderId);
-        order.licenseKeys[gameId] = key;
-        order.accessUrls[gameId] = item.game.hasHostedHtml
-          ? `/api/hosted-games/${encodeURIComponent(gameId)}?orderId=${encodeURIComponent(order.orderId)}&license=${encodeURIComponent(key)}`
-          : item.game.gameUrl || `/play/${item.game.slug}?license=${key}`;
-      }
+    const fulfilled = await fulfillPaidOrder({ env, order, appUrl: config.appUrl });
+    return res.json({
+      success: true,
+      message: `Simulasi bayaran Berjaya menggunakan ${bank}`,
+      order: sanitizeOrderForClient(fulfilled.order)
     });
   }
 
@@ -793,8 +923,8 @@ app.post('/api/toyyibpay/simulate-callback', async (req, res) => {
 
   res.json({
     success: true,
-    message: `Simulasi bayaran ${orderStatus === 'PAID' ? 'Berjaya' : 'Gagal'} menggunakan ${bank}`,
-    order
+    message: 'Simulasi bayaran Gagal',
+    order: sanitizeOrderForClient(order)
   });
 });
 

@@ -1,14 +1,18 @@
-import { PWA_GAMES } from '../data/games';
 import { Order, OrderStatus } from '../types';
 import {
   ringgitToSen,
   formatMalaysianPhone,
   mapToyyibPayStatus,
-  generateLicenseKey,
   buildToyyibPayFormData
 } from '../utils/toyyibpay';
 import { calculateCartSummary } from '../utils/cart';
 import { CatalogGameInput, validateAndNormalizeGameInput } from '../utils/catalog';
+import {
+  normalizeAccessDurationMinutes,
+  sanitizeOrderForClient,
+  sanitizePublicGame
+} from '../utils/accessControl';
+import { getConfiguredEmailProvider } from '../utils/emailService';
 import {
   hashPassword,
   verifyPassword,
@@ -38,8 +42,12 @@ import {
   deleteCatalogGame,
   resetCatalogToDefaults,
   getHostedGameHtml,
-  verifyPaidOrderLicense
+  getStoreAccessSettings,
+  saveStoreAccessSettings,
+  getOrderEmailLog
 } from './store';
+import { fulfillPaidOrder } from './orderFulfillment';
+import { resolveGameAccessRequest } from './accessPass';
 
 function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -371,6 +379,8 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       const orders = await listOrders(env);
       const envPassword = (env.ADMIN_PASSWORD || '').trim();
       const storedHash = await getAdminPasswordHash(env);
+      const accessSettings = await getStoreAccessSettings(env);
+      const emailConfig = getConfiguredEmailProvider(env);
 
       const paidOrders = orders.filter(o => o.status === 'PAID');
       const pendingOrders = orders.filter(o => o.status === 'PENDING');
@@ -387,8 +397,12 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
           hasCategoryCode: Boolean(config.categoryCode && config.categoryCode !== 'your_toyyibpay_category_code'),
           platform: 'cloudflare-workers',
           kvBound: Boolean(env.ORDERS_KV),
-          authSource: envPassword ? 'env' : storedHash ? 'stored' : 'unclaimed'
+          authSource: envPassword ? 'env' : storedHash ? 'stored' : 'unclaimed',
+          emailConfigured: emailConfig.configured,
+          emailProvider: emailConfig.provider,
+          emailFrom: emailConfig.emailFrom
         },
+        accessSettings,
         summary: {
           totalOrders: orders.length,
           paidOrders: paidOrders.length,
@@ -397,6 +411,85 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
           totalRevenue
         },
         orders
+      });
+    }
+
+    // 9B. Admin Expiring Access Duration Settings
+    if (path === '/api/admin/access-settings' && method === 'PUT') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      if (auth.viaCookie && !checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Pengesahan keselamatan permintaan gagal.' }, 403);
+      }
+
+      const body = await parseRequestBody(request);
+      const durationMinutes = normalizeAccessDurationMinutes(body.accessDurationMinutes);
+      if (durationMinutes === null) {
+        return jsonResponse(
+          { error: 'Tempoh akses mestilah antara 1 minit hingga 365 hari (525,600 minit).' },
+          400
+        );
+      }
+
+      const accessSettings = await saveStoreAccessSettings(env, durationMinutes);
+      return jsonResponse({ success: true, accessSettings });
+    }
+
+    // 9C. Admin Order Email Log Preview
+    if (path.startsWith('/api/admin/orders/') && path.endsWith('/email') && method === 'GET') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      const orderId = decodeURIComponent(
+        path.slice('/api/admin/orders/'.length, path.length - '/email'.length)
+      );
+      const emailLog = await getOrderEmailLog(env, orderId);
+      if (!emailLog) {
+        return jsonResponse({ error: 'Rekod emel untuk pesanan ini belum dijana.' }, 404);
+      }
+      return jsonResponse({ emailLog });
+    }
+
+    // 9D. Admin Resend Expiring Access Link Email (optionally resetting expiry timer)
+    if (path.startsWith('/api/admin/orders/') && path.endsWith('/resend-email') && method === 'POST') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      if (auth.viaCookie && !checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Pengesahan keselamatan permintaan gagal.' }, 403);
+      }
+
+      const orderId = decodeURIComponent(
+        path.slice('/api/admin/orders/'.length, path.length - '/resend-email'.length)
+      );
+      const order = await getOrderById(env, orderId);
+      if (!order) {
+        return jsonResponse({ error: 'Pesanan tidak ditemui.' }, 404);
+      }
+      if (order.status !== 'PAID') {
+        return jsonResponse({ error: 'Hanya pesanan yang telah dibayar boleh menghantar pautan khas.' }, 400);
+      }
+
+      const body = await parseRequestBody(request);
+      const resetExpiry = Boolean(body.resetExpiry);
+      const config = getToyyibPayConfig(env, request.url);
+
+      const fulfilled = await fulfillPaidOrder({
+        env,
+        order,
+        appUrl: config.appUrl,
+        forceResendEmail: true,
+        resetExpiry
+      });
+
+      return jsonResponse({
+        success: true,
+        order: fulfilled.order,
+        emailLog: fulfilled.emailLog
       });
     }
 
@@ -483,19 +576,30 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       return jsonResponse({ success: true, games: deletedResult.games });
     }
 
-    // 11. Sandboxed Hosted HTML5 Game Player (Verified Paid License or Admin)
+    // 11. Sandboxed Hosted HTML5 Game Player (Verified Paid/Non-Expired License, Access Token, or Admin)
     if (path.startsWith('/api/hosted-games/') && method === 'GET') {
       const gameId = decodeURIComponent(path.slice('/api/hosted-games/'.length));
+      const accessToken = url.searchParams.get('access_token') || '';
       const orderId = url.searchParams.get('orderId') || '';
       const licenseKey = url.searchParams.get('license') || '';
 
       const auth = await authenticateAdminRequest(request, env);
-      const licenseValid = auth.authenticated
-        ? true
-        : await verifyPaidOrderLicense(env, orderId, gameId, licenseKey);
-
-      if (!licenseValid) {
-        return jsonResponse({ error: 'Kunci lesen sah diperlukan untuk mengakses permainan ini.' }, 403);
+      if (!auth.authenticated) {
+        const resolved = await resolveGameAccessRequest(env, {
+          token: accessToken,
+          orderId,
+          gameId,
+          licenseKey
+        });
+        if (!resolved.ok) {
+          return jsonResponse(
+            { error: resolved.error, expired: resolved.expired },
+            resolved.status
+          );
+        }
+        if (resolved.rawGame.id !== gameId) {
+          return jsonResponse({ error: 'Pautan akses tidak sepadan dengan permainan ini.' }, 403);
+        }
       }
 
       const html = await getHostedGameHtml(env, gameId);
@@ -515,10 +619,50 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       });
     }
 
-    // 12. Public Game Catalog (published games only)
+    // 11B. Buyer Expiring Access-Pass Verification Endpoint
+    if (path === '/api/access-pass' && method === 'GET') {
+      const token = url.searchParams.get('token') || '';
+      const orderId = url.searchParams.get('orderId') || '';
+      const gameId = url.searchParams.get('gameId') || '';
+      const licenseKey = url.searchParams.get('license') || '';
+
+      const resolved = await resolveGameAccessRequest(env, {
+        token,
+        orderId,
+        gameId,
+        licenseKey
+      });
+
+      if (!resolved.ok) {
+        return jsonResponse(
+          {
+            valid: false,
+            expired: resolved.expired,
+            error: resolved.error,
+            expiresAt: resolved.expiresAt
+          },
+          resolved.status
+        );
+      }
+
+      return jsonResponse({
+        valid: true,
+        orderId: resolved.order.orderId,
+        customerName: resolved.order.customerName,
+        customerEmail: resolved.order.customerEmail,
+        game: resolved.game,
+        licenseKey: resolved.licenseKey,
+        playSrc: resolved.playSrc,
+        expiresAt: resolved.expiresAt,
+        durationMinutes: resolved.durationMinutes,
+        remainingSeconds: resolved.remainingSeconds
+      });
+    }
+
+    // 12. Public Game Catalog (published games only, raw paid gameUrl stripped)
     if (path === '/api/games' && method === 'GET') {
       const catalog = await listCatalogGames(env);
-      return jsonResponse(catalog.filter(g => g.published !== false));
+      return jsonResponse(catalog.filter(g => g.published !== false).map(sanitizePublicGame));
     }
 
     // 13. Scoped Customer Orders (only customer's own session IDs + public demo order)
@@ -529,7 +673,7 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
         .map(s => s.trim())
         .filter(Boolean);
       const orders = await getOrdersByIds(env, requestedIds);
-      return jsonResponse(orders);
+      return jsonResponse(orders.map(o => sanitizeOrderForClient(o)));
     }
 
     // 14. Get Single Order (used after payment redirect)
@@ -539,7 +683,7 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       if (!order) {
         return jsonResponse({ error: 'Order tidak dijumpai' }, 404);
       }
-      return jsonResponse(order);
+      return jsonResponse(sanitizeOrderForClient(order));
     }
 
     // 15. ToyyibPay Create Bill (authoritative catalog pricing)
@@ -715,19 +859,11 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
         order.transactionTime = String(data.transaction_time || new Date().toISOString());
 
         if (orderStatus === 'PAID') {
-          order.items.forEach(item => {
-            const gameId = item.game.id;
-            if (!order!.licenseKeys[gameId]) {
-              const key = generateLicenseKey(item.game.slug, order!.orderId);
-              order!.licenseKeys[gameId] = key;
-              order!.accessUrls[gameId] = item.game.hasHostedHtml
-                ? `/api/hosted-games/${encodeURIComponent(gameId)}?orderId=${encodeURIComponent(order!.orderId)}&license=${encodeURIComponent(key)}`
-                : item.game.gameUrl || `/play/${item.game.slug}?license=${key}`;
-            }
-          });
+          const config = getToyyibPayConfig(env, request.url);
+          await fulfillPaidOrder({ env, order, appUrl: config.appUrl });
+        } else {
+          await saveOrder(env, order);
         }
-
-        await saveOrder(env, order);
       }
 
       return new Response('OK', { status: 200 });
@@ -778,15 +914,11 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       order.transactionTime = new Date().toLocaleString('ms-MY', { timeZone: 'Asia/Kuala_Lumpur' });
 
       if (orderStatus === 'PAID') {
-        order.items.forEach(item => {
-          const gameId = item.game.id;
-          if (!order.licenseKeys[gameId]) {
-            const key = generateLicenseKey(item.game.slug, order.orderId);
-            order.licenseKeys[gameId] = key;
-            order.accessUrls[gameId] = item.game.hasHostedHtml
-              ? `/api/hosted-games/${encodeURIComponent(gameId)}?orderId=${encodeURIComponent(order.orderId)}&license=${encodeURIComponent(key)}`
-              : item.game.gameUrl || `/play/${item.game.slug}?license=${key}`;
-          }
+        const fulfilled = await fulfillPaidOrder({ env, order, appUrl: config.appUrl });
+        return jsonResponse({
+          success: true,
+          message: `Simulasi bayaran Berjaya menggunakan ${bank}`,
+          order: sanitizeOrderForClient(fulfilled.order)
         });
       }
 
@@ -794,8 +926,8 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
 
       return jsonResponse({
         success: true,
-        message: `Simulasi bayaran ${orderStatus === 'PAID' ? 'Berjaya' : 'Gagal'} menggunakan ${bank}`,
-        order
+        message: 'Simulasi bayaran Gagal',
+        order: sanitizeOrderForClient(order)
       });
     }
 

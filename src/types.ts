@@ -21,6 +21,7 @@ export interface Game {
   gameUrl?: string;
   demoUrl?: string;
   hasHostedHtml?: boolean;
+  hasExternalUrl?: boolean;
   isCustom?: boolean;
   published?: boolean;
 }
@@ -31,6 +32,36 @@ export interface CartItem {
 }
 
 export type OrderStatus = 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED';
+
+export type EmailDeliveryStatus = 'PENDING_CONFIG' | 'SENT' | 'FAILED';
+
+export interface StoreAccessSettings {
+  accessDurationMinutes: number;
+  updatedAt: string;
+}
+
+export interface OrderEmailLinkItem {
+  gameId: string;
+  gameTitle: string;
+  url: string;
+  licenseKey: string;
+}
+
+export interface OrderEmailLog {
+  orderId: string;
+  to: string;
+  subject: string;
+  htmlBody: string;
+  textBody: string;
+  links: OrderEmailLinkItem[];
+  status: EmailDeliveryStatus;
+  provider: 'resend' | 'webhook' | 'preview';
+  messageId?: string;
+  errorMessage?: string;
+  expiresAt: string;
+  durationMinutes: number;
+  updatedAt: string;
+}
 
 export interface Order {
   orderId: string;
@@ -50,6 +81,14 @@ export interface Order {
   createdAt: string;
   licenseKeys: Record<string, string>; // gameId -> license key
   accessUrls: Record<string, string>; // gameId -> PWA launch url
+  accessTokens?: Record<string, string>; // gameId -> expiring HMAC token
+  accessDurationMinutes?: number;
+  accessExpiresAt?: string;
+  isAccessExpired?: boolean;
+  emailStatus?: EmailDeliveryStatus;
+  emailSentAt?: string;
+  emailProvider?: 'resend' | 'webhook' | 'preview';
+  emailError?: string;
 }
 
 export interface ToyyibPayCreateBillPayload {
