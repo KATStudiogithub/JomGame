@@ -6,7 +6,11 @@ import {
   verifyPlainPasswordConstantTime,
   signAdminToken,
   verifyAdminToken,
-  extractBearerToken
+  extractBearerToken,
+  extractCookieToken,
+  buildAdminSessionCookie,
+  buildClearAdminSessionCookie,
+  verifyCsrfHeaders
 } from './adminAuth';
 
 test('hashPassword and verifyPassword validate matching passwords and reject wrong passwords', async () => {
@@ -58,3 +62,48 @@ test('extractBearerToken parses Bearer Authorization header cleanly', () => {
   assert.equal(extractBearerToken('Basic xyz'), null);
   assert.equal(extractBearerToken(null), null);
 });
+
+test('Cookie helpers emit HttpOnly Secure SameSite=None Partitioned cookies and parse tokens', () => {
+  const cookie = buildAdminSessionCookie('payload.sig');
+  assert.ok(cookie.includes('HttpOnly'));
+  assert.ok(cookie.includes('Secure'));
+  assert.ok(cookie.includes('SameSite=None'));
+  assert.ok(cookie.includes('Partitioned'));
+
+  assert.equal(
+    extractCookieToken('other=1; jomgame_admin_session=payload.sig; theme=dark'),
+    'payload.sig'
+  );
+  assert.equal(extractCookieToken('other=1'), null);
+
+  const cleared = buildClearAdminSessionCookie();
+  assert.ok(cleared.includes('Max-Age=0'));
+});
+
+test('verifyCsrfHeaders enforces matching Origin or X-Requested-With header', () => {
+  assert.equal(
+    verifyCsrfHeaders({ origin: 'https://jomgame.workers.dev', host: 'jomgame.workers.dev' }),
+    true
+  );
+  assert.equal(
+    verifyCsrfHeaders({
+      origin: 'https://ais-dev.run.app',
+      host: 'localhost:3000',
+      forwardedHost: 'ais-dev.run.app'
+    }),
+    true
+  );
+  assert.equal(
+    verifyCsrfHeaders({ origin: 'https://evil.example', host: 'jomgame.workers.dev' }),
+    false
+  );
+  assert.equal(
+    verifyCsrfHeaders({ origin: null, host: 'jomgame.workers.dev', xRequestedWith: 'XMLHttpRequest' }),
+    true
+  );
+  assert.equal(
+    verifyCsrfHeaders({ origin: null, host: 'jomgame.workers.dev', xRequestedWith: null }),
+    false
+  );
+});
+

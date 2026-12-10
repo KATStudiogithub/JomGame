@@ -166,6 +166,14 @@ export async function saveAdminPasswordHash(env: CloudflareEnv, hash: string): P
   return true;
 }
 
+export async function updateAdminPasswordHash(env: CloudflareEnv, hash: string): Promise<void> {
+  if (!env.ORDERS_KV) {
+    memoryAdminPasswordHash = hash;
+    return;
+  }
+  await env.ORDERS_KV.put(ADMIN_PASSWORD_HASH_KEY, hash);
+}
+
 export async function getOrCreateSessionSecret(env: CloudflareEnv): Promise<string> {
   const envSecret = (env.SESSION_SECRET || '').trim();
   if (envSecret) {

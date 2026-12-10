@@ -41,14 +41,12 @@ interface AdminDashboardData {
 }
 
 interface AdminDashboardViewProps {
-  adminToken: string;
   onLogout: () => void;
   onUnauthorized: () => void;
   onBackToStore: () => void;
 }
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
-  adminToken,
   onLogout,
   onUnauthorized,
   onBackToStore
@@ -62,14 +60,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
 
+  // Change password state (only used when authSource === 'stored')
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwMessage, setPwMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   const fetchDashboard = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await fetch('/api/admin/dashboard', {
-        headers: {
-          Authorization: `Bearer ${adminToken}`
-        }
+        credentials: 'include'
       });
 
       if (res.status === 401 || res.status === 403) {
@@ -89,7 +92,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [adminToken, onUnauthorized]);
+  }, [onUnauthorized]);
 
   useEffect(() => {
     fetchDashboard();
@@ -106,9 +109,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     try {
       const res = await fetch('/api/toyyibpay/simulate-callback', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`
+          'X-Requested-With': 'XMLHttpRequest'
         },
         body: JSON.stringify({
           orderId,
@@ -132,6 +136,59 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengemas kini pesanan.');
     } finally {
       setUpdatingOrderId(null);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMessage(null);
+
+    if (newPassword.length < 8) {
+      setPwMessage({ type: 'error', text: 'Kata laluan baharu mestilah sekurang-kurangnya 8 aksara.' });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwMessage({ type: 'error', text: 'Pengesahan kata laluan baharu tidak sepadan.' });
+      return;
+    }
+
+    setPwSaving(true);
+    try {
+      const res = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        body: JSON.stringify({
+          currentPassword,
+          newPassword,
+          confirmPassword: confirmNewPassword
+        })
+      });
+
+      if (res.status === 401) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || 'Kata laluan semasa tidak tepat.');
+      }
+
+      const body = await res.json();
+      if (!res.ok || !body.success) {
+        throw new Error(body.error || 'Gagal menukar kata laluan admin.');
+      }
+
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwMessage({ type: 'success', text: body.message || 'Kata laluan admin berjaya dikemaskini.' });
+    } catch (err) {
+      setPwMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Ralat menukar kata laluan.'
+      });
+    } finally {
+      setPwSaving(false);
     }
   };
 
@@ -506,13 +563,77 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-800 space-y-2 text-xs text-slate-400 leading-relaxed">
-                  <p className="font-semibold text-white">Cara Menukar Kata Laluan Admin</p>
-                  <p>
-                    Untuk menukar atau mengunci kata laluan admin pada bila-bila masa di Cloudflare Workers, buka{' '}
-                    <strong className="text-slate-200">Settings &gt; Variables and Secrets</strong>, tambah Secret bernama{' '}
-                    <code className="text-amber-300 font-mono">ADMIN_PASSWORD</code>, kemudian klik Deploy.
-                  </p>
+                <div className="pt-3 border-t border-slate-800 space-y-3 text-xs text-slate-400 leading-relaxed">
+                  <p className="font-semibold text-white">Tukar &amp; Urus Kata Laluan Admin</p>
+                  {data.config.authSource === 'env' ? (
+                    <p>
+                      Kata laluan admin anda sedang dikunci oleh Secret pelayan <code className="text-amber-300 font-mono">ADMIN_PASSWORD</code>. Untuk menukarnya, kemas kini nilai Secret tersebut di Cloudflare Dashboard &gt;{' '}
+                      <strong className="text-slate-200">Settings &gt; Variables and Secrets</strong>.
+                    </p>
+                  ) : (
+                    <form onSubmit={handleChangePassword} className="space-y-3 pt-1">
+                      {pwMessage && (
+                        <div
+                          role="alert"
+                          className={`p-3 rounded-xl border text-xs ${
+                            pwMessage.type === 'success'
+                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                          }`}
+                        >
+                          {pwMessage.text}
+                        </div>
+                      )}
+                      <div>
+                        <label htmlFor="admin-current-pw" className="block text-xs font-semibold text-slate-300 mb-1">
+                          Kata Laluan Semasa
+                        </label>
+                        <input
+                          id="admin-current-pw"
+                          type="password"
+                          required
+                          value={currentPassword}
+                          onChange={e => setCurrentPassword(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor="admin-new-pw" className="block text-xs font-semibold text-slate-300 mb-1">
+                            Kata Laluan Baharu (min. 8 aksara)
+                          </label>
+                          <input
+                            id="admin-new-pw"
+                            type="password"
+                            required
+                            value={newPassword}
+                            onChange={e => setNewPassword(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="admin-confirm-new-pw" className="block text-xs font-semibold text-slate-300 mb-1">
+                            Sahkan Kata Laluan Baharu
+                          </label>
+                          <input
+                            id="admin-confirm-new-pw"
+                            type="password"
+                            required
+                            value={confirmNewPassword}
+                            onChange={e => setConfirmNewPassword(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={pwSaving}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition whitespace-nowrap shrink-0"
+                      >
+                        {pwSaving ? 'Menyimpan...' : 'Kemas Kini Kata Laluan'}
+                      </button>
+                    </form>
+                  )}
                 </div>
               </div>
             </div>

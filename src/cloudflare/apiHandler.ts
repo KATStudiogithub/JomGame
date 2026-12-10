@@ -13,7 +13,11 @@ import {
   verifyPlainPasswordConstantTime,
   signAdminToken,
   verifyAdminToken,
-  extractBearerToken
+  extractBearerToken,
+  extractCookieToken,
+  buildAdminSessionCookie,
+  buildClearAdminSessionCookie,
+  verifyCsrfHeaders
 } from '../utils/adminAuth';
 import {
   CloudflareEnv,
@@ -24,15 +28,17 @@ import {
   getOrdersByIds,
   getAdminPasswordHash,
   saveAdminPasswordHash,
+  updateAdminPasswordHash,
   getOrCreateSessionSecret
 } from './store';
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      ...(extraHeaders || {})
     }
   });
 }
@@ -64,12 +70,35 @@ function getToyyibPayConfig(env: CloudflareEnv, requestUrl: string) {
   };
 }
 
-async function authenticateAdminRequest(request: Request, env: CloudflareEnv): Promise<boolean> {
-  const token = extractBearerToken(request.headers.get('authorization'));
-  if (!token) return false;
+interface AdminAuthCheckResult {
+  authenticated: boolean;
+  viaCookie: boolean;
+  expiresAt?: number;
+}
+
+async function authenticateAdminRequest(request: Request, env: CloudflareEnv): Promise<AdminAuthCheckResult> {
+  const bearerToken = extractBearerToken(request.headers.get('authorization'));
+  const cookieToken = extractCookieToken(request.headers.get('cookie'));
+  const token = bearerToken || cookieToken;
+  if (!token) {
+    return { authenticated: false, viaCookie: false };
+  }
   const secret = await getOrCreateSessionSecret(env);
   const result = await verifyAdminToken(token, secret);
-  return result.valid;
+  return {
+    authenticated: result.valid,
+    viaCookie: !bearerToken && Boolean(cookieToken),
+    expiresAt: result.expiresAt
+  };
+}
+
+function checkRequestCsrf(request: Request): boolean {
+  return verifyCsrfHeaders({
+    origin: request.headers.get('origin'),
+    host: request.headers.get('host'),
+    forwardedHost: request.headers.get('x-forwarded-host'),
+    xRequestedWith: request.headers.get('x-requested-with')
+  });
 }
 
 async function parseRequestBody(request: Request): Promise<Record<string, unknown>> {
@@ -140,6 +169,10 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
 
     // 4. First-Run One-Time Admin Setup
     if (path === '/api/admin/setup' && method === 'POST') {
+      if (!checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Permintaan tidak sah.' }, 403);
+      }
+
       const envPassword = (env.ADMIN_PASSWORD || '').trim();
       const existingHash = await getAdminPasswordHash(env);
 
@@ -180,16 +213,24 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       const secret = await getOrCreateSessionSecret(env);
       const session = await signAdminToken(secret);
 
-      return jsonResponse({
-        success: true,
-        token: session.token,
-        expiresAt: session.expiresAt,
-        message: 'Kata laluan admin berjaya didaftarkan.'
-      });
+      return jsonResponse(
+        {
+          success: true,
+          token: session.token,
+          expiresAt: session.expiresAt,
+          message: 'Kata laluan admin berjaya didaftarkan.'
+        },
+        200,
+        { 'Set-Cookie': buildAdminSessionCookie(session.token) }
+      );
     }
 
     // 5. Admin Login
     if (path === '/api/admin/login' && method === 'POST') {
+      if (!checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Permintaan tidak sah.' }, 403);
+      }
+
       const envPassword = (env.ADMIN_PASSWORD || '').trim();
       const storedHash = await getAdminPasswordHash(env);
 
@@ -220,31 +261,100 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
       const secret = await getOrCreateSessionSecret(env);
       const session = await signAdminToken(secret);
 
-      return jsonResponse({
-        success: true,
-        token: session.token,
-        expiresAt: session.expiresAt
-      });
+      return jsonResponse(
+        {
+          success: true,
+          token: session.token,
+          expiresAt: session.expiresAt
+        },
+        200,
+        { 'Set-Cookie': buildAdminSessionCookie(session.token) }
+      );
     }
 
-    // 6. Admin Session Check
+    // 6. Admin Logout (Clears persistent HttpOnly session cookie)
+    if (path === '/api/admin/logout' && method === 'POST') {
+      if (!checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Permintaan tidak sah.' }, 403);
+      }
+      return jsonResponse(
+        { success: true },
+        200,
+        { 'Set-Cookie': buildClearAdminSessionCookie() }
+      );
+    }
+
+    // 7. Admin Session Check
     if (path === '/api/admin/session' && method === 'GET') {
-      const token = extractBearerToken(request.headers.get('authorization'));
-      if (!token) {
-        return jsonResponse({ authenticated: false }, 401);
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ authenticated: false }, 200);
       }
-      const secret = await getOrCreateSessionSecret(env);
-      const result = await verifyAdminToken(token, secret);
-      if (!result.valid) {
-        return jsonResponse({ authenticated: false }, 401);
-      }
-      return jsonResponse({ authenticated: true, expiresAt: result.expiresAt });
+      return jsonResponse({ authenticated: true, expiresAt: auth.expiresAt });
     }
 
-    // 7. Protected Admin Dashboard Data (Full Orders + System Diagnostics)
+    // 8. Admin Change Password (for stored hash accounts)
+    if (path === '/api/admin/change-password' && method === 'POST') {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
+        return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
+      }
+      if (auth.viaCookie && !checkRequestCsrf(request)) {
+        return jsonResponse({ error: 'Pengesahan keselamatan permintaan gagal.' }, 403);
+      }
+
+      const envPassword = (env.ADMIN_PASSWORD || '').trim();
+      if (envPassword) {
+        return jsonResponse(
+          { error: 'Kata laluan dikawal oleh Secret ADMIN_PASSWORD pada tetapan pelayan.' },
+          400
+        );
+      }
+
+      const storedHash = await getAdminPasswordHash(env);
+      if (!storedHash) {
+        return jsonResponse({ error: 'Akaun admin belum didaftarkan.' }, 400);
+      }
+
+      const body = await parseRequestBody(request);
+      const currentPassword = String(body.currentPassword || '');
+      const newPassword = String(body.newPassword || '');
+      const confirmPassword = body.confirmPassword !== undefined ? String(body.confirmPassword) : newPassword;
+
+      if (!(await verifyPassword(currentPassword, storedHash))) {
+        return jsonResponse({ error: 'Kata laluan semasa tidak tepat.' }, 401);
+      }
+
+      if (newPassword.length < 8) {
+        return jsonResponse({ error: 'Kata laluan baharu mestilah sekurang-kurangnya 8 aksara.' }, 400);
+      }
+
+      if (newPassword !== confirmPassword) {
+        return jsonResponse({ error: 'Pengesahan kata laluan baharu tidak sepadan.' }, 400);
+      }
+
+      const newHash = await hashPassword(newPassword);
+      await updateAdminPasswordHash(env, newHash);
+
+      const secret = await getOrCreateSessionSecret(env);
+      const session = await signAdminToken(secret);
+
+      return jsonResponse(
+        {
+          success: true,
+          token: session.token,
+          expiresAt: session.expiresAt,
+          message: 'Kata laluan admin berjaya dikemaskini.'
+        },
+        200,
+        { 'Set-Cookie': buildAdminSessionCookie(session.token) }
+      );
+    }
+
+    // 9. Protected Admin Dashboard Data (Full Orders + System Diagnostics)
     if (path === '/api/admin/dashboard' && method === 'GET') {
-      const isAuthed = await authenticateAdminRequest(request, env);
-      if (!isAuthed) {
+      const auth = await authenticateAdminRequest(request, env);
+      if (!auth.authenticated) {
         return jsonResponse({ error: 'Akses admin diperlukan.' }, 401);
       }
 
@@ -486,12 +596,15 @@ export async function handleApiRequest(request: Request, env: CloudflareEnv): Pr
     if (path === '/api/toyyibpay/simulate-callback' && method === 'POST') {
       const config = getToyyibPayConfig(env, request.url);
       if (config.isConfigured && !config.isSandbox) {
-        const isAuthed = await authenticateAdminRequest(request, env);
-        if (!isAuthed) {
+        const auth = await authenticateAdminRequest(request, env);
+        if (!auth.authenticated) {
           return jsonResponse(
             { error: 'Simulasi manual tidak dibenarkan dalam mod Live FPX tanpa pengesahan Admin.' },
             403
           );
+        }
+        if (auth.viaCookie && !checkRequestCsrf(request)) {
+          return jsonResponse({ error: 'Pengesahan keselamatan permintaan gagal.' }, 403);
         }
       }
 

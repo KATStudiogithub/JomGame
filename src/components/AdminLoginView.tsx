@@ -8,7 +8,7 @@ interface AdminStatusResponse {
 }
 
 interface AdminLoginViewProps {
-  onAuthenticated: (token: string) => void;
+  onAuthenticated: () => void;
   onBackToStore: () => void;
   sessionExpiredMessage?: string | null;
 }
@@ -30,7 +30,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
     setStatusLoading(true);
     setErrorMsg(sessionExpiredMessage || null);
     try {
-      const res = await fetch('/api/admin/status');
+      const res = await fetch('/api/admin/status', { credentials: 'include' });
       if (!res.ok) {
         throw new Error('Gagal menyemak status admin.');
       }
@@ -72,13 +72,17 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
 
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        },
         body: JSON.stringify(payload)
       });
 
       const data = await res.json();
 
-      if (!res.ok || !data.token) {
+      if (!res.ok || !data.success) {
         if (data.setupRequired) {
           setSetupRequired(true);
         }
@@ -87,7 +91,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
 
       setPassword('');
       setConfirmPassword('');
-      onAuthenticated(String(data.token));
+      onAuthenticated();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Ralat semasa pengesahan.');
     } finally {

@@ -58,8 +58,9 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'popular' | 'price-asc' | 'price-desc' | 'rating'>('popular');
 
-  // Admin auth token held strictly in memory (never persisted to localStorage/sessionStorage)
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  // Admin auth status verified via server HttpOnly cookie (persists across reloads until explicit logout)
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
+  const [isCheckingAdminSession, setIsCheckingAdminSession] = useState(true);
   const [adminSessionNotice, setAdminSessionNotice] = useState<string | null>(null);
 
   // Modals state
@@ -124,6 +125,16 @@ export default function App() {
         }
       })
       .catch(() => {});
+
+    fetch('/api/admin/session', { credentials: 'include' })
+      .then(res => (res.ok ? res.json() : { authenticated: false }))
+      .then(data => {
+        setIsAdminAuthenticated(Boolean(data?.authenticated));
+      })
+      .catch(() => {})
+      .finally(() => {
+        setIsCheckingAdminSession(false);
+      });
 
     const params = new URLSearchParams(window.location.search);
     const viewParam = params.get('view');
@@ -200,22 +211,47 @@ export default function App() {
     showToast('Tahniah! Bayaran FPX anda berjaya disahkan.');
   };
 
-  const handleAdminAuthenticated = (token: string) => {
-    setAdminToken(token);
+  const handleAdminAuthenticated = () => {
+    setIsAdminAuthenticated(true);
     setAdminSessionNotice(null);
     setActiveTab('admin');
     showToast('Log masuk pentadbir berjaya.');
   };
 
-  const handleAdminLogout = () => {
-    setAdminToken(null);
+  useEffect(() => {
+    if (isCheckingAdminSession) return;
+    if (activeTab === 'admin' && isAdminAuthenticated) {
+      if (window.location.hash !== '#admin') {
+        window.history.replaceState(null, '', '#admin');
+      }
+    } else if (window.location.hash === '#admin' && activeTab !== 'admin') {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
+  }, [activeTab, isAdminAuthenticated, isCheckingAdminSession]);
+
+  const handleAdminLogout = async () => {
+    try {
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest'
+        }
+      });
+    } catch {
+      // ignore network error while clearing local UI state
+    }
+    setIsAdminAuthenticated(false);
     setAdminSessionNotice(null);
     setActiveTab('catalog');
+    if (window.location.hash === '#admin') {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
     showToast('Anda telah log keluar daripada panel pentadbir.');
   };
 
   const handleAdminUnauthorized = () => {
-    setAdminToken(null);
+    setIsAdminAuthenticated(false);
     setAdminSessionNotice('Sesi admin telah tamat tempoh. Sila log masuk semula.');
     setActiveTab('admin');
   };
@@ -257,7 +293,7 @@ export default function App() {
         onOpenCart={() => setIsCartOpen(true)}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        isAdminAuthenticated={Boolean(adminToken)}
+        isAdminAuthenticated={isAdminAuthenticated}
       />
 
       {/* View routing */}
@@ -366,9 +402,13 @@ export default function App() {
 
         {/* View: Protected Admin Login / Admin Dashboard */}
         {activeTab === 'admin' && (
-          adminToken ? (
+          isCheckingAdminSession ? (
+            <div className="max-w-md mx-auto px-4 py-20 text-center space-y-3">
+              <div className="w-8 h-8 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto" />
+              <p className="text-xs text-slate-400">Menyemak sesi pentadbir...</p>
+            </div>
+          ) : isAdminAuthenticated ? (
             <AdminDashboardView
-              adminToken={adminToken}
               onLogout={handleAdminLogout}
               onUnauthorized={handleAdminUnauthorized}
               onBackToStore={() => setActiveTab('catalog')}
@@ -418,7 +458,7 @@ export default function App() {
                 className="inline-flex items-center gap-1 hover:text-slate-300 transition whitespace-nowrap shrink-0"
               >
                 <Lock className="w-3 h-3" />
-                {adminToken ? 'Panel Admin' : 'Log Masuk Admin'}
+                {isAdminAuthenticated ? 'Panel Admin' : 'Log Masuk Admin'}
               </button>
             </div>
           </div>

@@ -58,7 +58,11 @@ test('Admin setup, login, dashboard authorization, and public endpoint isolation
   assert.equal(publicOrders.some(o => o.orderId === 'JOM-PRIV-100'), false);
   assert.equal(publicOrders.some(o => o.orderId === 'JOM-DEMO-2026'), true);
 
-  // 3. Unauthenticated admin dashboard is rejected
+  // 3. Unauthenticated admin dashboard is rejected; session probe reports false cleanly
+  const unauthSessionRes = await handleApiRequest(new Request('https://jomgame.test/api/admin/session'), env);
+  assert.equal(unauthSessionRes.status, 200);
+  assert.deepEqual(await unauthSessionRes.json(), { authenticated: false });
+
   const unauthDashRes = await handleApiRequest(new Request('https://jomgame.test/api/admin/dashboard'), env);
   assert.equal(unauthDashRes.status, 401);
 
@@ -70,16 +74,23 @@ test('Admin setup, login, dashboard authorization, and public endpoint isolation
     authSource: 'unclaimed'
   });
 
-  // 5. Setup claims admin password once and returns Bearer token
+  // 5. Setup claims admin password once and emits persistent HttpOnly cookie
   const setupRes = await handleApiRequest(
     new Request('https://jomgame.test/api/admin/setup', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      },
       body: JSON.stringify({ password: 'AdminPassword!2026', confirmPassword: 'AdminPassword!2026' })
     }),
     env
   );
   assert.equal(setupRes.status, 200);
+  const setCookie = setupRes.headers.get('set-cookie') || '';
+  assert.ok(setCookie.includes('jomgame_admin_session='));
+  assert.ok(setCookie.includes('HttpOnly'));
   const setupData = (await setupRes.json()) as { token: string };
   assert.ok(setupData.token);
 
@@ -87,18 +98,26 @@ test('Admin setup, login, dashboard authorization, and public endpoint isolation
   const setupRes2 = await handleApiRequest(
     new Request('https://jomgame.test/api/admin/setup', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      },
       body: JSON.stringify({ password: 'HijackPassword!99', confirmPassword: 'HijackPassword!99' })
     }),
     env
   );
   assert.equal(setupRes2.status, 403);
 
-  // 7. Wrong password login fails; valid password login succeeds
+  // 7. Wrong password login fails; valid password login succeeds and sets cookie
   const badLogin = await handleApiRequest(
     new Request('https://jomgame.test/api/admin/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      },
       body: JSON.stringify({ password: 'WrongPassword!' })
     }),
     env
@@ -108,18 +127,31 @@ test('Admin setup, login, dashboard authorization, and public endpoint isolation
   const goodLogin = await handleApiRequest(
     new Request('https://jomgame.test/api/admin/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      },
       body: JSON.stringify({ password: 'AdminPassword!2026' })
     }),
     env
   );
   assert.equal(goodLogin.status, 200);
+  const loginCookie = (goodLogin.headers.get('set-cookie') || '').split(';')[0];
   const loginData = (await goodLogin.json()) as { token: string };
 
-  // 8. Authenticated admin dashboard returns all orders + diagnostics
+  // 8. Authenticated admin session & dashboard work purely via persistent Cookie
+  const sessionRes = await handleApiRequest(
+    new Request('https://jomgame.test/api/admin/session', {
+      headers: { Cookie: loginCookie }
+    }),
+    env
+  );
+  assert.equal(sessionRes.status, 200);
+
   const dashRes = await handleApiRequest(
     new Request('https://jomgame.test/api/admin/dashboard', {
-      headers: { Authorization: `Bearer ${loginData.token}` }
+      headers: { Cookie: loginCookie }
     }),
     env
   );
@@ -128,7 +160,23 @@ test('Admin setup, login, dashboard authorization, and public endpoint isolation
   assert.equal(dashData.config.kvBound, true);
   assert.equal(dashData.orders.some(o => o.orderId === 'JOM-PRIV-100'), true);
 
-  // 9. Live mode simulate-callback rejects unauthenticated callers, allows authenticated admin
+  // 9. Cross-origin CSRF attempt using cookie is rejected
+  const csrfSim = await handleApiRequest(
+    new Request('https://jomgame.test/api/toyyibpay/simulate-callback', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: loginCookie,
+        Origin: 'https://attacker.example',
+        Host: 'jomgame.test'
+      },
+      body: JSON.stringify({ orderId: 'JOM-PRIV-100', status: '1' })
+    }),
+    env
+  );
+  assert.equal(csrfSim.status, 403);
+
+  // 10. Live mode simulate-callback rejects unauthenticated callers, allows same-origin cookie / Bearer admin
   const unauthSim = await handleApiRequest(
     new Request('https://jomgame.test/api/toyyibpay/simulate-callback', {
       method: 'POST',
@@ -151,4 +199,53 @@ test('Admin setup, login, dashboard authorization, and public endpoint isolation
     env
   );
   assert.equal(authSim.status, 200);
+
+  // 11. Admin change password updates stored hash and invalidates old password
+  const changeRes = await handleApiRequest(
+    new Request('https://jomgame.test/api/admin/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: loginCookie,
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      },
+      body: JSON.stringify({
+        currentPassword: 'AdminPassword!2026',
+        newPassword: 'NewAdminPassword!2026',
+        confirmPassword: 'NewAdminPassword!2026'
+      })
+    }),
+    env
+  );
+  assert.equal(changeRes.status, 200);
+
+  const oldPwLogin = await handleApiRequest(
+    new Request('https://jomgame.test/api/admin/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      },
+      body: JSON.stringify({ password: 'AdminPassword!2026' })
+    }),
+    env
+  );
+  assert.equal(oldPwLogin.status, 401);
+
+  // 12. Logout clears persistent cookie
+  const logoutRes = await handleApiRequest(
+    new Request('https://jomgame.test/api/admin/logout', {
+      method: 'POST',
+      headers: {
+        Cookie: loginCookie,
+        Origin: 'https://jomgame.test',
+        Host: 'jomgame.test'
+      }
+    }),
+    env
+  );
+  assert.equal(logoutRes.status, 200);
+  assert.ok((logoutRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
 });

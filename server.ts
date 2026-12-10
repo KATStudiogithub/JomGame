@@ -17,7 +17,11 @@ import {
   verifyPlainPasswordConstantTime,
   signAdminToken,
   verifyAdminToken,
-  extractBearerToken
+  extractBearerToken,
+  extractCookieToken,
+  buildAdminSessionCookie,
+  buildClearAdminSessionCookie,
+  verifyCsrfHeaders
 } from './src/utils/adminAuth';
 import {
   CloudflareEnv,
@@ -28,6 +32,7 @@ import {
   getOrdersByIds,
   getAdminPasswordHash,
   saveAdminPasswordHash,
+  updateAdminPasswordHash,
   getOrCreateSessionSecret
 } from './src/cloudflare/store';
 
@@ -37,6 +42,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 // Dev server in AI Studio must strictly run on port 3000.
 // In production container (Google Cloud Run), use PORT injected by environment or 3000.
 const PORT = process.env.NODE_ENV === 'production'
@@ -84,12 +90,44 @@ function getToyyibPayConfig(env: CloudflareEnv) {
   };
 }
 
-async function authenticateAdminExpress(req: express.Request, env: CloudflareEnv): Promise<boolean> {
-  const token = extractBearerToken(req.headers.authorization);
-  if (!token) return false;
+interface AdminAuthCheckResult {
+  authenticated: boolean;
+  viaCookie: boolean;
+  expiresAt?: number;
+}
+
+async function authenticateAdminExpress(
+  req: express.Request,
+  env: CloudflareEnv
+): Promise<AdminAuthCheckResult> {
+  const bearerToken = extractBearerToken(req.headers.authorization);
+  const cookieToken = extractCookieToken(req.headers.cookie);
+  const token = bearerToken || cookieToken;
+  if (!token) {
+    return { authenticated: false, viaCookie: false };
+  }
   const secret = await getOrCreateSessionSecret(env);
   const result = await verifyAdminToken(token, secret);
-  return result.valid;
+  return {
+    authenticated: result.valid,
+    viaCookie: !bearerToken && Boolean(cookieToken),
+    expiresAt: result.expiresAt
+  };
+}
+
+function checkExpressCsrf(req: express.Request): boolean {
+  return verifyCsrfHeaders({
+    origin: typeof req.headers.origin === 'string' ? req.headers.origin : null,
+    host: typeof req.headers.host === 'string' ? req.headers.host : null,
+    forwardedHost:
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host']
+        : null,
+    xRequestedWith:
+      typeof req.headers['x-requested-with'] === 'string'
+        ? req.headers['x-requested-with']
+        : null
+  });
 }
 
 // -------------------------------------------------------------
@@ -129,6 +167,10 @@ app.get('/api/admin/status', async (_req, res) => {
 
 // One-time first-run admin setup
 app.post('/api/admin/setup', async (req, res) => {
+  if (!checkExpressCsrf(req)) {
+    return res.status(403).json({ error: 'Permintaan tidak sah.' });
+  }
+
   const env = getServerEnv();
   const envPassword = (env.ADMIN_PASSWORD || '').trim();
   const existingHash = await getAdminPasswordHash(env);
@@ -166,6 +208,7 @@ app.post('/api/admin/setup', async (req, res) => {
   const secret = await getOrCreateSessionSecret(env);
   const session = await signAdminToken(secret);
 
+  res.setHeader('Set-Cookie', buildAdminSessionCookie(session.token));
   return res.json({
     success: true,
     token: session.token,
@@ -176,6 +219,10 @@ app.post('/api/admin/setup', async (req, res) => {
 
 // Admin login
 app.post('/api/admin/login', async (req, res) => {
+  if (!checkExpressCsrf(req)) {
+    return res.status(403).json({ error: 'Permintaan tidak sah.' });
+  }
+
   const env = getServerEnv();
   const envPassword = (env.ADMIN_PASSWORD || '').trim();
   const storedHash = await getAdminPasswordHash(env);
@@ -203,6 +250,7 @@ app.post('/api/admin/login', async (req, res) => {
   const secret = await getOrCreateSessionSecret(env);
   const session = await signAdminToken(secret);
 
+  res.setHeader('Set-Cookie', buildAdminSessionCookie(session.token));
   return res.json({
     success: true,
     token: session.token,
@@ -210,26 +258,85 @@ app.post('/api/admin/login', async (req, res) => {
   });
 });
 
+// Admin logout
+app.post('/api/admin/logout', (req, res) => {
+  if (!checkExpressCsrf(req)) {
+    return res.status(403).json({ error: 'Permintaan tidak sah.' });
+  }
+  res.setHeader('Set-Cookie', buildClearAdminSessionCookie());
+  return res.json({ success: true });
+});
+
 // Admin session verification
 app.get('/api/admin/session', async (req, res) => {
   const env = getServerEnv();
-  const token = extractBearerToken(req.headers.authorization);
-  if (!token) {
-    return res.status(401).json({ authenticated: false });
+  const auth = await authenticateAdminExpress(req, env);
+  if (!auth.authenticated) {
+    return res.json({ authenticated: false });
   }
+  return res.json({ authenticated: true, expiresAt: auth.expiresAt });
+});
+
+// Admin change password (stored hash mode)
+app.post('/api/admin/change-password', async (req, res) => {
+  const env = getServerEnv();
+  const auth = await authenticateAdminExpress(req, env);
+  if (!auth.authenticated) {
+    return res.status(401).json({ error: 'Akses admin diperlukan.' });
+  }
+  if (auth.viaCookie && !checkExpressCsrf(req)) {
+    return res.status(403).json({ error: 'Pengesahan keselamatan permintaan gagal.' });
+  }
+
+  const envPassword = (env.ADMIN_PASSWORD || '').trim();
+  if (envPassword) {
+    return res.status(400).json({
+      error: 'Kata laluan dikawal oleh Secret ADMIN_PASSWORD pada tetapan pelayan.'
+    });
+  }
+
+  const storedHash = await getAdminPasswordHash(env);
+  if (!storedHash) {
+    return res.status(400).json({ error: 'Akaun admin belum didaftarkan.' });
+  }
+
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+  const confirmPassword =
+    req.body?.confirmPassword !== undefined ? String(req.body.confirmPassword) : newPassword;
+
+  if (!(await verifyPassword(currentPassword, storedHash))) {
+    return res.status(401).json({ error: 'Kata laluan semasa tidak tepat.' });
+  }
+
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: 'Kata laluan baharu mestilah sekurang-kurangnya 8 aksara.' });
+  }
+
+  if (newPassword !== confirmPassword) {
+    return res.status(400).json({ error: 'Pengesahan kata laluan baharu tidak sepadan.' });
+  }
+
+  const newHash = await hashPassword(newPassword);
+  await updateAdminPasswordHash(env, newHash);
+
   const secret = await getOrCreateSessionSecret(env);
-  const result = await verifyAdminToken(token, secret);
-  if (!result.valid) {
-    return res.status(401).json({ authenticated: false });
-  }
-  return res.json({ authenticated: true, expiresAt: result.expiresAt });
+  const session = await signAdminToken(secret);
+
+  res.setHeader('Set-Cookie', buildAdminSessionCookie(session.token));
+  return res.json({
+    success: true,
+    token: session.token,
+    expiresAt: session.expiresAt,
+    message: 'Kata laluan admin berjaya dikemaskini.'
+  });
 });
 
 // Protected admin dashboard data
 app.get('/api/admin/dashboard', async (req, res) => {
   const env = getServerEnv();
-  const isAuthed = await authenticateAdminExpress(req, env);
-  if (!isAuthed) {
+  const auth = await authenticateAdminExpress(req, env);
+  if (!auth.authenticated) {
     return res.status(401).json({ error: 'Akses admin diperlukan.' });
   }
 
@@ -490,11 +597,14 @@ app.post('/api/toyyibpay/simulate-callback', async (req, res) => {
   const config = getToyyibPayConfig(env);
 
   if (config.isConfigured && !config.isSandbox) {
-    const isAuthed = await authenticateAdminExpress(req, env);
-    if (!isAuthed) {
+    const auth = await authenticateAdminExpress(req, env);
+    if (!auth.authenticated) {
       return res.status(403).json({
         error: 'Simulasi manual tidak dibenarkan dalam mod Live FPX tanpa pengesahan Admin.'
       });
+    }
+    if (auth.viaCookie && !checkExpressCsrf(req)) {
+      return res.status(403).json({ error: 'Pengesahan keselamatan permintaan gagal.' });
     }
   }
 

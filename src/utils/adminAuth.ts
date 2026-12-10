@@ -1,7 +1,8 @@
 const PBKDF2_ITERATIONS = 100_000;
 const SALT_LENGTH_BYTES = 16;
 const HASH_LENGTH_BITS = 256;
-const DEFAULT_TOKEN_TTL_SECONDS = 8 * 60 * 60; // 8 jam
+const DEFAULT_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 hari
+export const ADMIN_SESSION_COOKIE_NAME = 'jomgame_admin_session';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -211,3 +212,62 @@ export function extractBearerToken(authorizationHeader: string | null | undefine
   const match = authorizationHeader.match(/^Bearer\s+(.+)$/i);
   return match ? match[1].trim() : null;
 }
+
+export function extractCookieToken(
+  cookieHeader: string | null | undefined,
+  cookieName = ADMIN_SESSION_COOKIE_NAME
+): string | null {
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const eqIndex = pair.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = pair.slice(0, eqIndex).trim();
+    if (key === cookieName) {
+      const rawVal = pair.slice(eqIndex + 1).trim();
+      try {
+        return decodeURIComponent(rawVal);
+      } catch {
+        return rawVal;
+      }
+    }
+  }
+  return null;
+}
+
+export function buildAdminSessionCookie(
+  token: string,
+  maxAgeSeconds = DEFAULT_TOKEN_TTL_SECONDS
+): string {
+  return `${ADMIN_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+export function buildClearAdminSessionCookie(): string {
+  return `${ADMIN_SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+export function verifyCsrfHeaders(params: {
+  origin?: string | null;
+  host?: string | null;
+  forwardedHost?: string | null;
+  xRequestedWith?: string | null;
+}): boolean {
+  const origin = params.origin?.trim();
+  const expectedHost = (params.forwardedHost || params.host || '').split(',')[0]?.trim().toLowerCase();
+  const hasCustomHeader = params.xRequestedWith?.trim().toLowerCase() === 'xmlhttprequest';
+
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (expectedHost && originHost === expectedHost) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  return hasCustomHeader;
+}
+
